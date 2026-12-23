@@ -21,9 +21,15 @@ const docx=zipSync({
   '_rels/.rels':strToU8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
   'word/document.xml':strToU8('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Word 导入成功</w:t></w:r></w:p></w:body></w:document>')
 })
-let commit=hash('before'), published, uploads=0
+let commit=hash('before'), uploads=0
+const initialTree=hash('initial tree')
+const blobs=new Map(), trees=new Map([[initialTree,new Map()]]), commits=new Map([[commit,{tree:initialTree,parents:[]}]])
+const pagesDocs=new Map(), treeWrites=[], commitWrites=[], refWrites=[]
+const blobSha=bytes=>hash(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes]))
+const currentFiles=()=>trees.get(commits.get(commit).tree)
 const index=JSON.parse(await readFile('dist/index.json','utf8'))
 assert.equal(index.documents.length,0,'Run on the initial empty collection')
+assert.equal(index.trash?.length,0,'Run with an empty deployed trash index')
 const types={js:'text/javascript',css:'text/css',html:'text/html',json:'application/json',svg:'image/svg+xml',md:'text/markdown'}
 await page.route('**/*',async r=>{
   const req=r.request(),url=req.url(),path=pathOf(url)
@@ -31,23 +37,77 @@ await page.route('**/*',async r=>{
     const relative=path.slice('/notes/'.length)
     const file=relative ? relative.endsWith('/') ? relative+'index.html' : relative : 'index.html'
     if(file==='index.json')return r.fulfill({json:index})
-    if(file.startsWith('docs/')&&file!=='docs/about.md'&&published)return r.fulfill({body:published.markdown})
+    // Pages stays at its pre-move deployment; only IndexedDB can supply the new archive before redeploy.
+    if(pagesDocs.has(file))return r.fulfill({body:pagesDocs.get(file)})
+    if(file.startsWith('trash/'))return r.fulfill({status:404})
     return r.fulfill({path:'dist/'+file,contentType:types[file.split('.').at(-1)]})
   }
   if(url.startsWith('https://github.com/reader-fixture.png'))return r.fulfill({status:404})
   if(!url.startsWith('https://api.github.com/repos/reader-fixture/notes'))return r.abort()
   if(path.endsWith('/notes'))return r.fulfill({json:{permissions:{push:true}}})
   if(path.endsWith('/git/ref/heads/main'))return r.fulfill({json:{object:{sha:commit}}})
-  if(path.includes('/contents/')) {
-    if(req.method()==='GET')return published ? r.fulfill({json:{sha:published.sha,type:'file',encoding:'base64',content:published.content}}) : r.fulfill({status:404})
-    const {content,sha}=req.postDataJSON()
-    assert.equal(sha,published?.sha)
-    const bytes=Buffer.from(content,'base64'), markdown=bytes.toString()
-    published={content,markdown,sha:hash(`blob ${bytes.length}\0${markdown}`)}
-    commit=hash(markdown);uploads++
-    return r.fulfill({json:{commit:{sha:commit},content:{sha:published.sha}}})
+  const contents='/repos/reader-fixture/notes/contents/'
+  if(path.startsWith(contents)) {
+    const file=path.slice(contents.length)
+    if(req.method()==='GET') {
+      const ref=new URL(url).searchParams.get('ref')
+      const at=ref==='main'?commit:ref
+      const sha=trees.get(commits.get(at)?.tree)?.get(file)
+      return sha ? r.fulfill({json:{sha,type:'file',encoding:'base64',content:blobs.get(sha).toString('base64')}}) : r.fulfill({status:404})
+    }
+    assert.equal(req.method(),'PUT','Markdown writes must use Contents PUT')
+    const {content,sha,branch}=req.postDataJSON()
+    assert.equal(branch,'main')
+    assert.equal(sha,currentFiles().get(file))
+    const bytes=Buffer.from(content,'base64'), blob=blobSha(bytes)
+    blobs.set(blob,bytes)
+    const files=new Map(currentFiles());files.set(file,blob)
+    const tree=hash(JSON.stringify([...files]));trees.set(tree,files)
+    const next=hash(`${commit}:${tree}:${uploads++}`)
+    commits.set(next,{tree,parents:[commit]});commit=next
+    pagesDocs.set(file,bytes.toString())
+    return r.fulfill({json:{commit:{sha:commit},content:{sha:blob}}})
   }
-  if(path.includes('/compare/'))return r.fulfill({json:{status:'behind'}})
+  const gitCommit='/repos/reader-fixture/notes/git/commits/'
+  if(path.startsWith(gitCommit)&&req.method()==='GET') {
+    const baseCommit=commits.get(path.slice(gitCommit.length))
+    return baseCommit ? r.fulfill({json:{tree:{sha:baseCommit.tree}}}) : r.fulfill({status:404})
+  }
+  if(path.endsWith('/git/trees')&&req.method()==='POST') {
+    const {base_tree,tree}=req.postDataJSON()
+    assert.ok(trees.has(base_tree),'Move must start from an existing tree')
+    assert.equal(tree.length,2,'Move must delete one path and add one path')
+    const files=new Map(trees.get(base_tree))
+    for(const {path,mode,type,sha} of tree) {
+      assert.equal(mode,'100644');assert.equal(type,'blob')
+      if(sha===null) {assert.ok(files.delete(path),`Missing move source: ${path}`)}
+      else {assert.ok(blobs.has(sha),`Missing moved blob: ${sha}`);assert.ok(!files.has(path),`Occupied move destination: ${path}`);files.set(path,sha)}
+    }
+    const next=hash(JSON.stringify([...files]));trees.set(next,files)
+    treeWrites.push({base_tree,tree})
+    return r.fulfill({json:{sha:next}})
+  }
+  if(path.endsWith('/git/commits')&&req.method()==='POST') {
+    const data=req.postDataJSON()
+    assert.ok(trees.has(data.tree));assert.deepEqual(data.parents,[commit])
+    const next=hash(`${commit}:${data.tree}:${data.message}`)
+    commits.set(next,{tree:data.tree,parents:data.parents})
+    commitWrites.push(data)
+    return r.fulfill({json:{sha:next}})
+  }
+  if(path.endsWith('/git/refs/heads/main')&&req.method()==='PATCH') {
+    const data=req.postDataJSON()
+    assert.equal(data.force,false,'Move must never force-push')
+    assert.deepEqual(commits.get(data.sha)?.parents,[commit],'Move must advance HEAD once')
+    commit=data.sha;refWrites.push(data)
+    return r.fulfill({json:{object:{sha:commit}}})
+  }
+  if(path.includes('/compare/')) {
+    const match=/\/compare\/([a-f0-9]{40})\.\.\.([a-f0-9]{40})$/.exec(path)
+    let tip=match?.[2]
+    while(tip&&tip!==match[1])tip=commits.get(tip)?.parents[0]
+    return r.fulfill({json:{status:tip?'ahead':'diverged'}})
+  }
   return r.fulfill({status:404})
 })
 const go=async hash=>{await page.goto(authorBase+hash)}
@@ -189,12 +249,7 @@ try {
   }
   await page.setViewportSize({width:1280,height:850})
   const imports=[
-    {index:0,extension:'md',name:'导入 Markdown.md',contents:Buffer.from('---
-title: 导入的笔记
-deleted: true
-deletedAt: 2020-01-01T00:00:00.000Z
----
-MD 正文'),body:'MD 正文',title:'导入的笔记'},
+    {index:0,extension:'md',name:'导入 Markdown.md',contents:Buffer.from('---\ntitle: 导入的笔记\ndeleted: true\ndeletedAt: 2020-01-01T00:00:00.000Z\n---\nMD 正文'),body:'MD 正文',title:'导入的笔记'},
     {index:1,extension:'txt',name:'纯文本.txt',contents:Buffer.from('TXT 正文'),body:'TXT 正文',title:'纯文本'},
     {index:2,extension:'docx',name:'Word 文档.docx',contents:Buffer.from(docx),body:'Word 导入成功',title:'Word 文档'}
   ]
@@ -234,11 +289,7 @@ MD 正文'),body:'MD 正文',title:'导入的笔记'},
   await go('#/new')
   await page.locator('.option').first().click();await page.waitForSelector('.editor')
   await page.locator('.title').fill('终端笔记')
-  await page.locator('.work textarea').fill('命令说明
-
-```bash
-$ git status --short
-```')
+  await page.locator('.work textarea').fill('命令说明\n\n```bash\n$ git status --short\n```')
   await page.waitForSelector('.terminal');await page.reload();await page.waitForSelector('.terminal')
   assert.equal(await page.locator('.title').inputValue(),'终端笔记')
   await page.locator('.editor-head .primary').click();await page.waitForSelector('.reader')
@@ -291,13 +342,53 @@ $ git status --short
   await page.getByText('编辑',{exact:true}).click();await page.waitForSelector('.editor')
   await page.locator('.title').fill('更新的标题');await page.locator('.editor-head .primary').click()
   await page.waitForSelector('.reader');assert.equal(uploads,2)
+  const docPath=[...currentFiles().keys()].find(path=>path.startsWith('docs/'))
+  assert.ok(docPath,'Publishing must create a real docs/ blob')
+  const originalSha=currentFiles().get(docPath), originalMarkdown=blobs.get(originalSha).toString()
+  assert.match(originalMarkdown,/更新的标题/)
+  assert.doesNotMatch(originalMarkdown,/^deleted: true$/m,'Deleting must not rewrite frontmatter')
+  const beforeDelete=commit
   page.on('dialog',dialog=>dialog.accept());await page.getByText('移入回收站').click()
-  await page.waitForSelector('.documents .empty');await go('#/trash');await page.getByText('恢复',{exact:true}).click()
-  await page.waitForSelector('.reader');assert.equal(uploads,4)
+  await page.waitForSelector('.documents .empty')
+  const archived=[...currentFiles().keys()].filter(path=>path.startsWith('trash/'))
+  assert.equal(archived.length,1,'Delete must physically add one archive')
+  const archive=archived[0]
+  assert.match(archive,new RegExp(`^trash/${docPath.slice(5,-3)}--[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}\\.md$`))
+  assert.equal(currentFiles().has(docPath),false,'Delete must remove the docs/ path')
+  assert.equal(currentFiles().get(archive),originalSha,'Delete must reuse the original Git blob')
+  assert.equal(blobs.get(originalSha).toString(),originalMarkdown)
+  assert.equal(uploads,2,'Moving to trash must not PUT rewritten Markdown')
+  assert.deepEqual(treeWrites,[{base_tree:commits.get(beforeDelete).tree,tree:[
+    {path:docPath,mode:'100644',type:'blob',sha:null},
+    {path:archive,mode:'100644',type:'blob',sha:originalSha}
+  ]}])
+  assert.deepEqual(commitWrites,[{message:`Move ${docPath} to ${archive}`,tree:commits.get(commit).tree,parents:[beforeDelete]}])
+  assert.deepEqual(refWrites,[{sha:commit,force:false}])
+  await page.reload();await page.waitForSelector('.documents .empty')
+  await go('#/trash');await page.locator('.manage .panel').waitFor()
+  assert.equal(await page.locator('.manage .panel').count(),1)
+  assert.match(await page.locator('.manage .panel').innerText(),new RegExp(archive))
+  await page.reload();await page.locator('.manage .panel').waitFor()
+  assert.match(await page.locator('.manage .panel').innerText(),new RegExp(archive),'The archive must survive reload before Pages redeploys')
+  const beforeRestore=commit
+  await page.getByText('恢复',{exact:true}).click();await page.waitForSelector('.reader')
+  assert.equal(currentFiles().get(docPath),originalSha,'Restore must reuse the archived Git blob')
+  assert.equal(currentFiles().has(archive),false,'Restore must remove the trash/ path')
+  assert.equal(blobs.get(originalSha).toString(),originalMarkdown,'Restore must preserve Markdown byte-for-byte')
+  assert.equal(uploads,2,'Restoring must not PUT Markdown')
+  assert.deepEqual(treeWrites[1],{base_tree:commits.get(beforeRestore).tree,tree:[
+    {path:archive,mode:'100644',type:'blob',sha:null},
+    {path:docPath,mode:'100644',type:'blob',sha:originalSha}
+  ]})
+  assert.deepEqual(commitWrites[1],{message:`Move ${archive} to ${docPath}`,tree:commits.get(commit).tree,parents:[beforeRestore]})
+  assert.deepEqual(refWrites[1],{sha:commit,force:false})
+  assert.equal(treeWrites.length,2);assert.equal(commitWrites.length,2);assert.equal(refWrites.length,2)
+  await page.reload();await page.waitForSelector('.reader')
+  await go('#/trash');await page.locator('.manage .empty').waitFor()
+  await go('#/docs');await page.locator('.documents .card').waitFor()
+  assert.equal(await page.locator('.documents .card').count(),1)
   await go('#/new');await page.locator('.option').last().click();await page.waitForSelector('.editor')
-  await page.locator('.work textarea').fill('## 截图
-
-')
+  await page.locator('.work textarea').fill('## 截图\n\n')
   await page.locator('.work textarea').evaluate(async body=>{
     const canvas=document.createElement('canvas'); canvas.width=1600;canvas.height=800
     const ctx=canvas.getContext('2d'), image=ctx.createImageData(1600,800)

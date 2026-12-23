@@ -1,6 +1,7 @@
 import { dump, JSON_SCHEMA, load } from 'js-yaml'
 import MarkdownIt from 'markdown-it'
 import { kinds, type Entry, type Meta } from '../types'
+import { archivePath, originalPath } from './paths'
 
 const yamlOptions = { schema: JSON_SCHEMA }
 const fields = ['slug', 'title', 'type', 'summary', 'category', 'tags', 'created', 'updated', 'deleted', 'deletedAt'] as const
@@ -94,19 +95,20 @@ export function imagePaths(body: string): string[] {
 }
 
 export function makeEntry(path: string, markdown: string, sha: string): Entry {
+  if (path.startsWith('trash/') && !archivePath.test(path)) throw new Error(`无效的回收站文档路径：${path}`)
   const { meta, body } = parse(markdown)
   const type = meta.type ?? 'note'
   const tags = meta.tags ?? []
   if (type === 'essay' && (!meta.summary || !tags.length)) throw new Error(`${path}：长文必须填写摘要和标签`)
   const { images, searchText, summary, language, heading } = inspect(body)
-  const slug = path.split('/').at(-1)!.replace(/\.md$/i, '')
+  const slug = (originalPath(path) || path).split('/').at(-1)!.replace(/\.md$/i, '')
   const created = meta.created || meta.updated || ''
   return {
     path, contentSha: sha, slug, type, tags,
     title: meta.title || heading || slug,
     summary: meta.summary || summary,
     category: meta.category || '', created, updated: meta.updated || created,
-    deleted: meta.deleted ?? false, ...(meta.deletedAt && { deletedAt: meta.deletedAt }),
+    deleted: path.startsWith('trash/') || (meta.deleted ?? false), ...(meta.deletedAt && { deletedAt: meta.deletedAt }),
     searchText, language, cover: images[0] || '', imageCount: images.length,
     wordCount: searchText.replace(/\p{Script=Han}/gu, ' $& ').match(/[\p{L}\p{N}_]+/gu)?.length ?? 0
   }

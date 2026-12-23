@@ -10,7 +10,7 @@ const snapshot: Snapshot = {
   version: 1,
   sourceCommit: process.env.BUILD_SOURCE_COMMIT || process.env.GITHUB_SHA || '',
   generatedAt: new Date().toISOString(),
-  documents: []
+  documents: [], trash: []
 }
 
 function indexDirectory(directory: string) {
@@ -25,14 +25,17 @@ function indexDirectory(directory: string) {
     if (!Number.isFinite(Date.parse(entry.created))) entry.created = statSync(path).mtime.toISOString()
     if (!Number.isFinite(Date.parse(entry.updated))) entry.updated = entry.created
     if (path === aboutPath) snapshot.about = entry
+    else if (path.startsWith('trash/')) snapshot.trash!.push(entry)
     else snapshot.documents.push(entry)
   }
 }
 
 if (existsSync('docs')) indexDirectory('docs')
+if (existsSync('trash')) indexDirectory('trash')
 snapshot.documents.sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated) || a.path.localeCompare(b.path))
+snapshot.trash!.sort((a, b) => a.path.localeCompare(b.path))
 mkdirSync(output, { recursive: true })
-for (const dir of ['docs', 'assets']) {
+for (const dir of ['docs', 'trash', 'assets']) {
   if (existsSync(dir)) cpSync(dir, join(output, dir), { recursive: true })
 }
 writeFileSync(join(output, 'index.json'), JSON.stringify(snapshot) + '\n')

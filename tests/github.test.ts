@@ -3,8 +3,16 @@ import { GitHub } from '../site/services/github'
 
 const repo = { username: 'writer', repo: 'my.notes', branch: 'feature/notes' }
 const root = 'https://api.github.com/repos/writer/my.notes'
-const a = 'a'.repeat(40), b = 'b'.repeat(40)
+const a = 'a'.repeat(40), b = 'b'.repeat(40), c = 'c'.repeat(40)
+const d = 'd'.repeat(40), e = 'e'.repeat(40), f = 'f'.repeat(40)
+const doc = 'docs/note.md'
+const trash = 'trash/note--00000000-0000-4000-8000-000000000001.md'
+const move = { from: doc, to: trash, sha: b, aboutPath: 'docs/about.md' }
 const client = () => new GitHub(repo, crypto.randomUUID())
+const file = (hash: string, text = 'body') => Response.json({
+  type: 'file', sha: hash, encoding: 'base64', content: Buffer.from(text).toString('base64'),
+})
+const missing = () => new Response(null, { status: 404 })
 
 function mockFetch() {
   const request = vi.fn<typeof fetch>()
@@ -101,4 +109,199 @@ it('rejects invalid repositories, refs, SHAs and paths before sending requests',
   await expect(api.put('docs/a.md', 'text', 'not-a-sha')).rejects.toThrow()
   await expect(api.put(`assets/2026/a/img-${crypto.randomUUID()}.png`, new Blob())).rejects.toThrow()
   expect(request).not.toHaveBeenCalled()
+})
+
+it('moves a document atomically with the original blob and checkpoints before updating the ref', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ tree: { sha: c } }))
+    .mockResolvedValueOnce(Response.json({ sha: d }))
+    .mockResolvedValueOnce(Response.json({ sha: e }))
+    .mockResolvedValueOnce(Response.json({ object: { sha: e } }))
+  const onCommit = vi.fn(async (commit: string) => {
+    expect(commit).toBe(e)
+    expect(request).toHaveBeenCalledTimes(6)
+  })
+  expect(await client().moveDocument(move, onCommit)).toEqual({ commit: e, blob: b })
+  expect(onCommit).toHaveBeenCalledOnce()
+  expect(request.mock.calls.map(([url, options]) => [url, options?.method])).toEqual([
+    [`${root}/git/ref/heads/feature/notes`, 'GET'],
+    [`${root}/contents/${doc}?ref=${a}`, 'GET'],
+    [`${root}/contents/${trash}?ref=${a}`, 'GET'],
+    [`${root}/git/commits/${a}`, 'GET'],
+    [`${root}/git/trees`, 'POST'],
+    [`${root}/git/commits`, 'POST'],
+    [`${root}/git/refs/heads/feature/notes`, 'PATCH'],
+  ])
+  expect(JSON.parse(String(request.mock.calls[4][1]?.body))).toEqual({
+    base_tree: c,
+    tree: [
+      { path: doc, mode: '100644', type: 'blob', sha: null },
+      { path: trash, mode: '100644', type: 'blob', sha: b },
+    ],
+  })
+  expect(JSON.parse(String(request.mock.calls[5][1]?.body))).toEqual({
+    message: `Move ${doc} to ${trash}`, tree: d, parents: [a],
+  })
+  expect(JSON.parse(String(request.mock.calls[6][1]?.body))).toEqual({ sha: e, force: false })
+})
+
+it('restores a trashed document by deleting its archive and reusing its blob', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ tree: { sha: c } }))
+    .mockResolvedValueOnce(Response.json({ sha: d }))
+    .mockResolvedValueOnce(Response.json({ sha: e }))
+    .mockResolvedValueOnce(Response.json({ object: { sha: e } }))
+  expect(await client().moveDocument({ ...move, from: trash, to: doc }, async () => {}))
+    .toEqual({ commit: e, blob: b })
+  expect(JSON.parse(String(request.mock.calls[4][1]?.body)).tree).toEqual([
+    { path: trash, mode: '100644', type: 'blob', sha: null },
+    { path: doc, mode: '100644', type: 'blob', sha: b },
+  ])
+})
+
+it('reads archived markdown but still refuses to publish directly to trash', async () => {
+  const request = mockFetch().mockResolvedValueOnce(file(b, '回收站正文'))
+  expect(await client().readAt(trash, a)).toEqual({ sha: b, markdown: '回收站正文' })
+  expect(request.mock.calls[0][0]).toBe(`${root}/contents/${trash}?ref=${a}`)
+  await expect(client().put(trash, 'no')).rejects.toThrow(/路径/)
+  expect(request).toHaveBeenCalledOnce()
+})
+
+it('rejects invalid or protected moves and SHAs before fetching', async () => {
+  const request = mockFetch()
+  const api = client()
+  const onCommit = vi.fn(async () => {})
+  for (const options of [
+    { ...move, aboutPath: doc },
+    { ...move, to: 'trash/other--00000000-0000-4000-8000-000000000001.md' },
+    { ...move, from: 'docs/../note.md' },
+    { ...move, from: trash, to: doc, aboutPath: doc },
+    { ...move, sha: 'wrong' },
+    { ...move, expectedCommit: '../main' },
+  ]) {
+    await expect(api.moveDocument(options, onCommit)).rejects.toThrow()
+  }
+  expect(request).not.toHaveBeenCalled()
+  expect(onCommit).not.toHaveBeenCalled()
+})
+
+it.each(['occupied destination', 'altered source'])(
+  'does not create a tree for an %s', async reason => {
+    const request = mockFetch()
+      .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+      .mockResolvedValueOnce(file(reason === 'altered source' ? c : b))
+      .mockResolvedValueOnce(reason === 'occupied destination' ? file(c) : missing())
+    await expect(client().moveDocument(move, async () => {})).rejects.toThrow(/冲突/)
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      `${root}/git/ref/heads/feature/notes`, `${root}/contents/${doc}?ref=${a}`,
+      `${root}/contents/${trash}?ref=${a}`,
+    ])
+  },
+)
+
+it('stops before PATCH when saving the new commit fails', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ tree: { sha: c } }))
+    .mockResolvedValueOnce(Response.json({ sha: d }))
+    .mockResolvedValueOnce(Response.json({ sha: e }))
+  await expect(client().moveDocument(move, async commit => {
+    expect(commit).toBe(e)
+    throw new Error('checkpoint failed')
+  })).rejects.toThrow('checkpoint failed')
+  expect(request).toHaveBeenCalledTimes(6)
+})
+
+it('verifies a lost PATCH response against the published commit without a second write', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ tree: { sha: c } }))
+    .mockResolvedValueOnce(Response.json({ sha: d }))
+    .mockResolvedValueOnce(Response.json({ sha: e }))
+    .mockRejectedValueOnce(new Error('connection lost after PATCH'))
+    .mockResolvedValueOnce(Response.json({ object: { sha: e } }))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(file(b))
+  const onCommit = vi.fn(async () => {})
+  expect(await client().moveDocument(move, onCommit)).toEqual({ commit: e, blob: b })
+  expect(onCommit).toHaveBeenCalledExactlyOnceWith(e)
+  expect(request.mock.calls.map(([, options]) => options?.method)).toEqual([
+    'GET', 'GET', 'GET', 'GET', 'POST', 'POST', 'PATCH', 'GET', 'GET', 'GET',
+  ])
+})
+
+it('recognizes a saved move in a later descendant HEAD without reapplying it', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: f } }))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(Response.json({ status: 'ahead' }))
+  expect(await client().moveDocument({ ...move, expectedCommit: e }, async () => {
+    throw new Error('should not save again')
+  })).toEqual({ commit: e, blob: b })
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    `${root}/git/ref/heads/feature/notes`, `${root}/contents/${doc}?ref=${f}`,
+    `${root}/contents/${trash}?ref=${f}`, `${root}/compare/${e}...${f}?per_page=1`,
+  ])
+})
+
+it('rejects a saved commit when HEAD includes it but the move is no longer intact', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: f } }))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(file(c))
+    .mockResolvedValueOnce(Response.json({ status: 'ahead' }))
+  await expect(client().moveDocument({ ...move, expectedCommit: e }, async () => {}))
+    .rejects.toThrow(/冲突/)
+  expect(request).toHaveBeenCalledTimes(4)
+})
+
+it('retries a 422 on an unrelated HEAD update without changing the original source SHA', async () => {
+  const g = '1'.repeat(40), h = '2'.repeat(40), i = '3'.repeat(40)
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ tree: { sha: c } }))
+    .mockResolvedValueOnce(Response.json({ sha: d }))
+    .mockResolvedValueOnce(Response.json({ sha: e }))
+    .mockResolvedValueOnce(Response.json({ message: 'Update is not a fast forward' }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json({ object: { sha: f } }))
+    .mockResolvedValueOnce(file(b))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ status: 'diverged' }))
+    .mockResolvedValueOnce(Response.json({ tree: { sha: g } }))
+    .mockResolvedValueOnce(Response.json({ sha: h }))
+    .mockResolvedValueOnce(Response.json({ sha: i }))
+    .mockResolvedValueOnce(Response.json({ object: { sha: i } }))
+  const onCommit = vi.fn(async () => {})
+  expect(await client().moveDocument(move, onCommit)).toEqual({ commit: i, blob: b })
+  expect(onCommit.mock.calls).toEqual([[e], [i]])
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    `${root}/git/ref/heads/feature/notes`, `${root}/contents/${doc}?ref=${a}`,
+    `${root}/contents/${trash}?ref=${a}`, `${root}/git/commits/${a}`,
+    `${root}/git/trees`, `${root}/git/commits`, `${root}/git/refs/heads/feature/notes`,
+    `${root}/git/ref/heads/feature/notes`, `${root}/contents/${doc}?ref=${f}`,
+    `${root}/contents/${trash}?ref=${f}`, `${root}/compare/${e}...${f}?per_page=1`,
+    `${root}/git/commits/${f}`, `${root}/git/trees`, `${root}/git/commits`,
+    `${root}/git/refs/heads/feature/notes`,
+  ])
+  expect(JSON.parse(String(request.mock.calls[12][1]?.body))).toEqual({
+    base_tree: g,
+    tree: [
+      { path: doc, mode: '100644', type: 'blob', sha: null },
+      { path: trash, mode: '100644', type: 'blob', sha: b },
+    ],
+  })
+  expect(JSON.parse(String(request.mock.calls[13][1]?.body)).parents).toEqual([f])
 })

@@ -12,6 +12,10 @@ const meta: Meta = {
   created: '2026-02-03', updated: '2026-02-04', deleted: false
 }
 const image = '../assets/2026/example/img-notebook.svg'
+const archivedPaths = [
+  'trash/intro--00000000-0000-4000-8000-000000000001.md',
+  'trash/intro--00000000-0000-4000-8000-000000000002.md',
+]
 
 describe('documents', () => {
   it('round-trips YAML strings and preserves body separators', () => {
@@ -48,6 +52,18 @@ describe('documents', () => {
     expect(imagePaths('`![示例](x.png)`')).toEqual([])
   })
 
+  it('indexes duplicate archived slugs by path and keeps legacy soft deletions in docs/', () => {
+    const body = `![封面](${image})\n[原文](../docs/intro.md)\n`
+    const archived = archivedPaths.map(path => makeEntry(path, serialize(meta, body), 'same-blob'))
+    expect(archived.map(entry => entry.slug)).toEqual(['intro', 'intro'])
+    expect(archived.map(entry => entry.path)).toEqual(archivedPaths)
+    expect(archived.every(entry => entry.deleted && entry.cover === assetPath(image) && entry.imageCount === 1)).toBe(true)
+    expect(archived[0].searchText).toContain('原文')
+    const legacy = makeEntry('docs/legacy.md', serialize({ ...meta, deleted: true, deletedAt: '2020-01-01T00:00:00.000Z' }, body), 'legacy-blob')
+    expect(legacy).toMatchObject({ path: 'docs/legacy.md', slug: 'legacy', deleted: true, deletedAt: '2020-01-01T00:00:00.000Z' })
+    expect(() => makeEntry('trash/intro.md', serialize(meta, body), 'same-blob')).toThrow(/回收站/)
+  })
+
   it.each(['https://example.org/x.png', '/assets/2026/x/y.png', '../assets/2026/../y.png',
     '../assets/2026/x/%2e%2e/y.png', '../assets/2026/x/y.txt', 'data:image/png;base64,AAAA', 'data:text/plain,abc'])
   ('rejects disallowed image %s', src => {
@@ -69,15 +85,34 @@ it('builds copied templates and about separately without replacing Vite output',
     expect(build('.dev-public', '--dev').documents).toEqual([])
     cpSync('templates', join(cwd, 'docs'), { recursive: true })
     writeFileSync(join(cwd, 'docs/about.md'), '## 关于这个测试站点\n')
+    writeFileSync(join(cwd, 'docs/legacy.md'), serialize({ ...meta, deleted: true }, '旧版软删除'))
+    const archivedBody = `![封面](${image})\n[原文](../docs/intro.md)\n`
+    const archivedMarkdown = serialize(meta, archivedBody)
+    writeFileSync(join(cwd, 'docs/intro.md'), archivedMarkdown)
+    mkdirSync(join(cwd, 'trash'))
+    for (const path of archivedPaths) writeFileSync(join(cwd, path), archivedMarkdown)
     cpSync(assetPath(image), join(cwd, assetPath(image)))
     mkdirSync(join(cwd, 'dist'))
     writeFileSync(join(cwd, 'dist/index.html'), 'vite')
     const snapshot = build('dist')
     expect(snapshot.sourceCommit).toBe('test-commit')
-    expect(snapshot.documents.map(entry => entry.type).sort()).toEqual(['essay', 'note', 'walkthrough'])
+    expect(snapshot.documents.map(entry => entry.type).sort()).toEqual(['essay', 'note', 'note', 'note', 'walkthrough'])
+    expect(snapshot.documents.find(entry => entry.path === 'docs/legacy.md')).toMatchObject({ deleted: true, slug: 'legacy' })
+    expect(snapshot.trash?.map(entry => entry.path)).toEqual(archivedPaths)
+    expect(snapshot.trash?.map(entry => entry.slug)).toEqual(['intro', 'intro'])
+    const archiveSha = execFileSync('git', ['hash-object', '--stdin'], { input: archivedMarkdown, encoding: 'utf8' }).trim()
+    expect(snapshot.trash?.map(entry => entry.contentSha)).toEqual([archiveSha, archiveSha])
+    expect(snapshot.documents.find(entry => entry.path === 'docs/intro.md')?.contentSha).toBe(archiveSha)
+    expect(snapshot.trash?.every(entry => entry.deleted && entry.cover === assetPath(image) && entry.imageCount === 1)).toBe(true)
     expect(snapshot.about?.path).toBe('docs/about.md')
     const about = readFileSync(join(cwd, 'dist/docs/about.md'))
     expect(snapshot.about?.contentSha).toBe(execFileSync('git', ['hash-object', '--stdin'], { input: about, encoding: 'utf8' }).trim())
+    expect(readFileSync(join(cwd, 'dist/docs/intro.md'), 'utf8')).toBe(archivedMarkdown)
+    for (const path of archivedPaths) {
+      expect(readFileSync(join(cwd, 'dist', path), 'utf8')).toBe(archivedMarkdown)
+      expect(readFileSync(join(cwd, 'dist', path), 'utf8')).toContain('[原文](../docs/intro.md)')
+      expect(readFileSync(join(cwd, 'dist', path), 'utf8')).toContain(`![封面](${image})`)
+    }
     expect(readFileSync(join(cwd, 'dist', assetPath(image)))).toEqual(readFileSync(assetPath(image)))
     expect(readFileSync(join(cwd, 'dist/index.html'), 'utf8')).toBe('vite')
   } finally {

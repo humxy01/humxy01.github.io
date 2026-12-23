@@ -2,20 +2,27 @@ import { ArrowLeft, List, Pencil, Trash2, MoveHorizontal } from 'lucide'
 import { config } from '../config'
 import { button,date,el,link,missing,toast,type Page } from '../components/ui'
 import { api } from '../services/auth'
-import { about,articles,imageResolver,load,submit } from '../services/repository'
+import { about,articles,imageResolver,load,pendingAttachments,submit } from '../services/repository'
 import { fromEntry } from '../services/drafts'
+import { moveDraft } from '../services/trash'
 import { parse } from '../shared/documents'
 import type { Entry } from '../types'
 import { sticker } from './shelf'
 import { renderMarkdown } from '../services/markdown'
 
 export async function toggleDelete(entry:Entry) {
-  if(!confirm(`确定${entry.deleted?'恢复':'移入回收站'}《${entry.title}》？${entry.deleted?'':'文件仍保留在 GitHub。'}`)) return
-  const draft=await fromEntry(entry)
-  draft.meta.deleted=!entry.deleted
-  draft.meta.deletedAt=entry.deleted?undefined:new Date().toISOString()
-  await submit(draft)
-  toast(entry.deleted?'已经恢复':'这篇先放在回收站。')
+  if(!confirm(`确定${entry.deleted?'恢复':'移入回收站'}《${entry.title}》？${entry.deleted?'':'文件会移至 GitHub 仓库的 trash/ 目录，不会自动删除。'}`)) return
+  if(entry.deleted && !entry.path.startsWith('trash/')) {
+    // Older installations kept deleted documents in docs/; restore their flag once.
+    const draft=await fromEntry(entry)
+    draft.meta.deleted=false
+    draft.meta.deletedAt=undefined
+    await submit(draft)
+  } else {
+    const draft=moveDraft(entry,await load(entry),pendingAttachments(entry.path))
+    await submit(draft)
+  }
+  toast(entry.deleted?'已经恢复':'已移入仓库回收站。')
   location.hash=entry.deleted ? `#/docs/${entry.slug}` : '#/docs'
 }
 export async function read(slug:string, params:URLSearchParams,isAbout=false):Promise<Page> {

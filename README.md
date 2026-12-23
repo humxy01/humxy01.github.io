@@ -4,9 +4,9 @@
 
 ## 从空仓库上线
 
-1. 在 GitHub 创建一个用于公开阅读的仓库，使用 `main` 分支。把本项目**目录内的源码**放在仓库根目录（包含 `.github/workflows/deploy.yml`、`site/`、`mxy/`、`scripts/`、`tests/`、`docs/`、`assets/`、`templates/`、`public/`、`.npmrc` 和锁文件）。不要上传 `node_modules`、`dist` 或任何令牌。首次搭建需要把代码放进仓库，之后记笔记无需 IDE 或手工 push。
-2. 编辑 `site.config.json` 的 `site.title`、简介、导航、`homeRecentCount`（默认 6）等。`github.username` 与 `github.repo` 默认留空，Actions 构建时从 `GITHUB_REPOSITORY` 获取；直接托管预构建产物时，也会尝试从 `用户名.github.io/仓库名/` 推断。**本地要测试写入、自定义域名手动构建或目标不同**时显式填写这两个字段。它们是仓库 owner 与仓库短名，不是 URL。分支默认 `main`，如需变更同时修改 workflow 的 `push.branches`；定时清理工作流仍须保留在 GitHub **默认分支**，并让默认分支的 `site.config.json` 指向实际发布分支。目标分支必须允许本人通过 API 直接更新，也须允许 Actions 写入以完成到期清理。`aboutPath` 使用同级 `docs/<slug>.md`，如更名请同步移动文件。
-3. 仓库 **Settings → Pages → Build and deployment → Source → GitHub Actions**。允许仓库运行 Actions，确认 Pages 环境可从正式分支部署。在 Actions 中选择 **Publish notebook → Run workflow**，或向 `main` 提交一次更改。工作流以 Node 24 执行 `npm ci`、单测、类型检查、Vite 构建和索引生成，上传 `dist/` 并发布。工作流按要求声明 `contents: write`、`pages: write` 与 `id-token: write`；构建不需要个人 PAT，不会把索引反写到源码分支。只部署受信任的源码。
+1. 在 GitHub 创建一个用于公开阅读的仓库，使用 `main` 分支。把本项目**目录内的源码**放在仓库根目录（包含 `.github/workflows/deploy.yml`、`site/`、`mxy/`、`scripts/`、`tests/`、`docs/`、`trash/`、`assets/`、`templates/`、`public/`、`.npmrc` 和锁文件）。不要上传 `node_modules`、`dist` 或任何令牌。首次搭建需要把代码放进仓库，之后记笔记无需 IDE 或手工 push。
+2. 编辑 `site.config.json` 的 `site.title`、简介、导航、`homeRecentCount`（默认 6）等。`github.username` 与 `github.repo` 默认留空，Actions 构建时从 `GITHUB_REPOSITORY` 获取；直接托管预构建产物时，也会尝试从 `用户名.github.io/仓库名/` 推断。**本地要测试写入、自定义域名手动构建或目标不同**时显式填写这两个字段。它们是仓库 owner 与仓库短名，不是 URL。分支默认 `main`，如需变更同时修改 workflow 的 `push.branches`。目标分支必须允许本人通过 API 直接更新；Actions 仅需读取仓库并部署 Pages，不再写入分支或定时清理。`aboutPath` 使用同级 `docs/<slug>.md`，如更名请同步移动文件。仓库根目录的 `trash/.gitkeep` 用于保留空回收站目录。
+3. 仓库 **Settings → Pages → Build and deployment → Source → GitHub Actions**。允许仓库运行 Actions，确认 Pages 环境可从正式分支部署。在 Actions 中选择 **Publish notebook → Run workflow**，或向 `main` 提交一次更改。工作流以 Node 24 执行 `npm ci`、单测、类型检查、Vite 构建和索引生成，上传 `dist/` 并发布。工作流声明 `contents: read`、`pages: write` 与 `id-token: write`；构建不需要个人 PAT，不会把索引反写到源码分支。只部署受信任的源码。
 4. 打开 Settings → Pages 给出的 URL，通常为 `https://<用户名>.github.io/<仓库名>/`，这是公共阅读入口；在其后追加 `mxy/` 是作者入口，例如 `https://<用户名>.github.io/<仓库名>/mxy/`。若仓库为用户名根站，分别是 `https://<用户名>.github.io/` 与 `https://<用户名>.github.io/mxy/`。`vite.config.ts` 使用 `base: './'`，两个页面共用站点根目录的正文、图片和 `index.json`。路由为 `#/`、`#/docs`、`#/docs/<slug>`、`#/about` 等；`#` 后的内容不发往服务器，刷新不会请求不存在的路径，不需要重写或 404 跳转。分享给读者的是公共入口带 `#` 的地址。
 5. `docs/about.md` 单独用作关于页，不参与列表。三类示例只在 `templates/`，示例教程图片在 `assets/2026/example/`。首次首页应显示 0 篇和身份卡。没有照片时显示用户名首字母；本地尚未配置用户名时显示山景占位；仓库配置提示仅在作者入口显示，不会冒用别人的账号。
 
@@ -22,25 +22,25 @@ npm run build
 npm run preview
 ```
 
-`dev` 启动前生成 `.dev-public` 索引。手工改仓库 Markdown 后重启 dev。`build` 重建 `dist`，其中包含 `index.html`、`mxy/index.html`、共用的 `static/`、图文和根目录 `index.json`。用 HTTP(S) 访问，不能用 `file://` 双击。部署环境需 HTTPS；本地用 localhost。可选浏览器测试：在原始空集合构建后运行 `npx playwright install chromium` 和 `node tests/browser.mjs`（或传 `CHROMIUM_PATH`）。测试拦截所有浏览器网络请求，使用合成仓库，无须账户。
+`dev` 启动前生成 `.dev-public` 索引。手工改仓库 Markdown 后重启 dev。`build` 重建 `dist`，其中包含 `index.html`、`mxy/index.html`、共用的 `static/`、`docs/`、`trash/`、`assets/` 和根目录 `index.json`。用 HTTP(S) 访问，不能用 `file://` 双击。部署环境需 HTTPS；本地用 localhost。可选浏览器测试：在原始空集合构建后运行 `npx playwright install chromium` 和 `node tests/browser.mjs`（或传 `CHROMIUM_PATH`）。测试拦截所有浏览器网络请求，使用合成仓库，无须账户。
 
 也可将 `dist/` **里面**的文件放入独立的 `gh-pages` 分支根目录，Settings → Pages 选择 Deploy from a branch → gh-pages → /(root)，或放到单独发布分支的 `/docs`。不要把静态产物覆盖源码分支的 `docs/`。手工分支部署需要自行更新产物；推荐默认 Actions 方式以保证网页提交后自动更新。整套方案只需一种发布方式。
 
 ## 开启网页写作：方案 A + C
 
-Pages 只能托管静态文件，不会接收写入。公共入口始终只读；同站点的 `mxy/` 页面才显示作者操作与令牌设置。单人自用选择 A：通过个人令牌调用 Contents API，配合 Git References 管理临时分支。访客直接读 Pages，不请求用户资料 API。C 负责作者入口的本地草稿与失败恢复。目录名只用于减少公开界面的写作提示：公开仓库及打包的脚本可发现 `mxy/`，任何人也可访问该页面，不能以此代替 GitHub 权限验证。
+Pages 只能托管静态文件，不会接收写入。公共入口始终只读；同站点的 `mxy/` 页面才显示作者操作与令牌设置。单人自用选择 A：通过个人令牌调用 GitHub Contents 与 Git Trees/Commits/References API。访客直接读 Pages，不请求用户资料 API。C 负责作者入口的本地草稿与失败恢复。目录名只用于减少公开界面的写作提示：公开仓库及打包的脚本可发现 `mxy/`，任何人也可访问该页面，不能以此代替 GitHub 权限验证。
 
 1. 在自己的可信设备打开 [GitHub Fine-grained tokens](https://github.com/settings/personal-access-tokens)，选 Generate new token，设置短有效期和对应 Resource owner；Repository access 选 **Only select repositories → 本仓库**；Repository permissions **只开 Contents: Read and write**，保留 GitHub 强制的 Metadata 只读。无需 Workflows、Administration、经典令牌或组织级权限。
 2. 在可信浏览器中打开已发布 HTTPS 站点的 `mxy/` 作者入口（项目站如 `https://<用户名>.github.io/<仓库名>/mxy/`），进入右上角「设置」，核对目标仓库。公共入口的 `#/settings` 不接受令牌。点密码框后按 Ctrl+V（macOS 用 ⌘V），或在手机上长按粘贴。输入内容会被圆点遮挡；看到「已输入 · 尚未验证」表示已粘贴，点击「验证并保存」才会将令牌写入本标签页的 `sessionStorage`；当前标签页刷新仍可继续写作，新开的独立标签页需重新验证。若提示仓库未配置，说明粘贴成功但无法保存，请核对部署地址和上面的仓库配置。请勿把令牌发给别人排查，可用普通文字测试粘贴后清空。只验证凭据、仓库和分支能否读取，不会为测试写入制造提交，写权限及分支规则以实际提交为准。作者入口无令牌时可以导出已有草稿，但不能写 GitHub。访客无需也不应持有作者令牌。
 3. 点「文档 → 记一篇」，选择技术笔记、长文或截图教程；也可点其左侧「导入」，在弹窗中选择 Markdown（`.md`）、纯文本（`.txt`）或 Word（`.docx`）文件，转换为本地 Markdown 草稿，检查内容和补齐图片后再发布。列表或首页仍可拖入**一个** `.md`。不支持旧版 `.doc`、PDF；复杂 Word 排版可能简化。修改模板正文、标签等。长文需要摘要和标签。标识只用小写字母、数字、短横线和下划线；插图后或首次发布后锁定。笔记摘要留空时取首个代码块上方的文字。
 4. 所有写作先落 IndexedDB。粘贴、拖入或选择截图，使用标准 `![图注](../assets/年份/标识/文件名)`。文件大于 1 MiB 时先通过 Canvas 压缩到长边不超过 1400px，优先 WebP（动态图会成为静态帧）。Markdown 禁止内联图片；只在 API 传输时对文件字节做 Base64 编码。拖入 Markdown 不会自动读取电脑上的其他图片，请手动补齐截图。教程用 `##` 区分步骤，图片单独成段。
-5. 点击「发布」，成功后本浏览器立即显示新文章。刷新仍可见。正文可编辑、二次确认后移入回收站；在移入后 30 天内可从「文档 → 回收站」恢复。满 30 天后的首次成功的每日 GitHub Actions 清理会从当前分支删除该 `.md` 并重新部署网站；图片不会随之删除。站主可在关于页直接编辑，空文件会显示默认介绍。
+5. 点击「发布」，成功后本浏览器立即显示新文章。刷新仍可见。正文可编辑、二次确认后移入回收站：GitHub 在**一次提交**中移走 `docs/<slug>.md` 并新增同级 `trash/<slug>--<UUID>.md`，保留原 Markdown 字节和 `../assets/...` 引用；图片仍在原位置。`trash/.gitkeep` 保留空目录。回收站不设 30 天或其他自动删除期限，可从作者入口的「设置 → 回收站」恢复，恢复时一次提交移回原 `docs/` 路径；若原路径已有别的文件会报冲突并保留回收站副本，需先在 GitHub 核对文件再处理。旧版 `docs/` 中只设置 `deleted: true` 的文档继续可恢复，但不会由构建自动迁移。站主可在关于页直接编辑，空文件会显示默认介绍。
 
 ### 安全与撤销
 
 **仅限个人自用。** `mxy/` 不是私有路径或安全边界；公开入口和作者入口同源，共享 `sessionStorage` 和 IndexedDB，公共页面只是主动关闭作者 UI 和写入代码路径。PAT 仅存当前标签页的 `sessionStorage`，未加密，不会因保存令牌而写进公开仓库。关闭标签页后通常会清除；浏览器恢复上次会话可能恢复它，带 opener 打开的新标签页也可能得到一份初始副本。相同来源下其他路径的脚本（包括相同 `用户名.github.io` 下的其他项目）、恶意扩展或能接触设备的人仍可能读取它；存储键按仓库和分支区分，但不是安全隔离。新版本首次加载会删除**当前仓库/分支**以前存在 `localStorage` 的旧 PAT，不迁移它，不清除 IndexedDB 草稿或其他设置；如果曾切换仓库/分支或另开其他同源站点，旧作用域的 PAT 需要在浏览器开发者工具的站点存储中单独检查，切勿为了清理令牌直接清空全部网站数据而丢失草稿。不要在公共设备输入，不要在同源托管不可信内容，条件允许时使用独立域名。不要将凭据放进源码、提交、配置、链接、截图、文章或日志。内置 CSP、禁用 Markdown 原始 HTML、DOMPurify 消毒和固定 API 主机都是降低暴露的手段，不消除风险。所有脚本本地打包；字体使用系统栈，中文 Webfont 0 KB。
 
-设置里「清除本地令牌」会删除当前标签页的会话令牌和当前仓库/分支旧的 `localStorage` 副本、退出作者模式，不会删除草稿，也不会撤销 GitHub 上的令牌。**疑似泄露须立即前往 GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → 删除该令牌**，检查仓库提交、分支与 Pages 部署，必要时换发。隐藏按钮不是权限校验，GitHub 才负责鉴权。公开仓库的原文、图片、临时发布分支、软删除文档（含静态索引）和历史都可能公开，不要在其中放秘密。
+设置里「清除本地令牌」会删除当前标签页的会话令牌和当前仓库/分支旧的 `localStorage` 副本、退出作者模式，不会删除草稿，也不会撤销 GitHub 上的令牌。**疑似泄露须立即前往 GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → 删除该令牌**，检查仓库提交、分支与 Pages 部署，必要时换发。隐藏按钮不是权限校验，GitHub 才负责鉴权。公开仓库的原文、图片、临时发布分支、`trash/` 中的归档文档（及 Pages 静态产物、索引）、旧版软删除文档和历史都可能公开，不要在其中放秘密。
 
 ## 保存、冲突和恢复
 
@@ -48,9 +48,9 @@ Pages 只能托管静态文件，不会接收写入。公共入口始终只读�
 - 在草稿箱或编辑器下载 `.md`，有本地附件时可导出 ZIP（仅该草稿新附的图片和 Markdown）。「复制提 PR 链接」不把正文或凭据放入 URL：有暂存分支时链接到比较页，**先检查是否已包含正文**；否则链接到 GitHub 新建/编辑文件入口，需自己粘贴内容、补齐图片、选新分支后提 PR。作者入口没有令牌仍可从 `mxy/#/drafts` 进入已有草稿并导出；公共入口不展示本地草稿。恢复网络或令牌后从作者草稿箱一键重试。
 - 纯文字使用 `PUT /repos/{owner}/{repo}/contents/{path}`。修改携带打开时的 blob SHA 并和提交前最新值核对。409 或非快进冲突时自动重取并最多重试一次。内容已变化时不会只换 SHA 盲写。进入草稿箱查看进度，核对远端正文，复制要保留的内容，确认以最新远端为基础后手工合并、再次发布。不要同时在多个标签页编辑同一草稿。
 - 带图的发布先创建 `notes-<UUID>` 临时分支，分次 PUT 新图与 Markdown。核对提交差异后以 `force:false` 快进正式分支，最后删除临时分支。任一步失败保留任务；原基线没变则只重传缺少的文件，已成功的图片按 SHA 复用；基线改变可能需要重建临时分支。一次发布变更需少于 300 个文件（比较 API 限制）。可取消未完成的提交并保留草稿。若网络中断或浏览器数据被清掉，可能需要在 GitHub Branches 核查并手动删除废弃的 `notes-…` 分支；未完成的文件不会单独进入正式分支。不自动清除历史版本的图片。
-- 每次 push 正式分支由 Actions 重建 `index.json`。作者入口用路径合并静态索引和 IndexedDB 已发布增量，正文与新增图片可立即读取；公共入口只读取已部署索引，不展示本机的未发布增量。对上内容 SHA 或确认发布提交被部署版本包含后才回收增量。朋友和新设备在 Pages 部署完成后刷新可见。列表检索包括代码和错误堆栈，标题优先；超过 500 篇提示可迁至 FlexSearch。
+- 每次 push 正式分支由 Actions 重建 `index.json`，分别索引 `docs/` 和 `trash/`，把两者都复制进静态产物。作者入口按发布顺序合并静态索引与 IndexedDB 的新增、移动、恢复操作；只有部署提交被核对包含后才安全回收移动日志，并保留最后一次已验证索引以避免离线/缓存回退后旧路径重现；作者入口无 PAT 时，会尝试匿名核对公开仓库的 Git 提交关系以处理新快照和本地日志，无法核对快照先后就暂用已验证索引；「清理正文与索引缓存」也会保留这一必要的同步检查点。正文与新增图片可立即读取；公共入口只读取已部署索引，不展示本机日志或回收站入口。朋友和新设备在 Pages 部署完成后刷新可见；部署完成之前公共旧索引和旧链接仍可能继续展示旧文档，移动不等于保密或实时撤回。列表检索包括代码和错误堆栈，标题优先；超过 500 篇提示可迁至 FlexSearch。
 - 若写入遇到 401/403/404，请核对令牌有效期、仓库选择、权限、分支限制、API 限流及组织审批。构建失败看仓库 Actions 日志，修复后重新运行，不要重复新建文章。
-- `Publish notebook` 每天尝试清理一次已移入回收站满 30 天的文档，仅限当前分支中仍标记 `deleted: true`、具有有效 `deletedAt` 的 `.md`（排除关于页）。为避免电脑时钟错误或提交失败后的旧删除时间缩短恢复期，文件最近一次 Git 提交也须至少满 30 天；如果后来更新了该文件，实际清理时间会相应推迟。清理提交通过 Actions 自带的短期 `GITHUB_TOKEN` 推送，不依赖浏览器 PAT；失败会中止当次部署，可检查 Actions 日志并手动运行工作流重试。仓库需启用 Actions、允许工作流写入 Contents，分支保护不得禁止该令牌推送。GitHub 定时运行可能延迟，公开仓库长期无活动时可能停用定时工作流；因此不是到期瞬间必删。当前分支和新站点删除文件不等于清除 Git 提交历史、旧版部署、第三方缓存或图片，请勿将回收站用于存放敏感内容。
+- 移动/恢复前先在 IndexedDB 保存含完整原文、源路径与目标路径的任务；Git 创建提交后会先保存该提交 SHA，再更新正式分支。网络中断或丢失响应时从草稿箱「重新提交」核对并重试，不能把任务删除误当作撤销已成功的 Git 提交；可先下载 `.md` 或含图片的 ZIP 备份。已保存 Git 提交 SHA 的移动任务可能正在其他标签页写入正式分支，草稿箱不允许直接删除；先下载备份并重试或在 GitHub 核对。未创建提交的移动草稿可在作者入口确认后丢弃。恢复原路径被占用或源文件被修改时绝不覆盖远端文件。Actions 不再定时清理回收站，也不需要写入 Contents 的工作流权限。若确实需要永久清除，应自行在 GitHub 人工处理文件；当前分支移走或删除文件也无法清除 Git 提交历史、旧版部署、第三方缓存或图片，请勿将回收站用于存放敏感内容。
 
 ## 扩展与边界
 
@@ -67,4 +67,4 @@ Pages 只能托管静态文件，不会接收写入。公共入口始终只读�
 - [ ] 断网时尝试发布，确认能下载、复制 PR 入口，恢复后重试；模拟两个标签页修改，确认冲突不覆盖正文。
 - [ ] 等 Pages 发布完成，在无令牌的另一浏览器按命令搜索、分类和标签筛选，刷新分享链接；看不到新增、编辑和删除入口。
 - [ ] 首页、文档、关于来回切换，前进、后退、刷新和正文深链均不 404；手机目录可折叠。
-- [ ] 检查软删除和恢复、关于页编辑、明暗及系统主题。最后清除本地令牌并按需要在 GitHub 撤销。
+- [ ] 删除一篇并核对仓库中 `docs/` 原路径消失、`trash/` 出现归档文件；从回收站恢复后核对路径移回且图片可见。验证旧软删除文档仍可恢复、没有 30 天定时清理、关于页编辑、明暗及系统主题。最后清除本地令牌并按需要在 GitHub 撤销。

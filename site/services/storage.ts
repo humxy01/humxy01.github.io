@@ -5,22 +5,48 @@ import type { Draft, Snapshot, Delta } from '../types'
 interface Schema extends DBSchema {
   drafts: { key:string; value:Draft }
   changes: { key:string; value:Delta }
+  events: { key:number; value:Delta; indexes: { operationId:string } }
   cache: { key:string; value:Snapshot | string }
 }
-const db = () => openDB<Schema>(scope, 1, {
-  upgrade(database) {
-    for (const store of ['drafts','changes','cache'] as const) database.createObjectStore(store)
+const db = () => openDB<Schema>(scope, 2, {
+  upgrade(database, oldVersion) {
+    if (oldVersion < 1) {
+      for (const store of ['drafts','changes','cache'] as const) database.createObjectStore(store)
+    }
+    if (oldVersion < 2) database.createObjectStore('events', { autoIncrement:true }).createIndex('operationId','operationId',{unique:true})
   }
 })
 let connection: ReturnType<typeof db> | undefined
 const open = () => connection ??= db()
 export const drafts = async () => (await open()).getAll('drafts')
 export const getDraft = async (id:string) => (await open()).get('drafts', id)
-export const dropDraft = async (id:string) => (await open()).delete('drafts', id)
-export const changes = async () => (await open()).getAll('changes')
+export async function dropDraft(id:string, expectedSaved?:number) {
+  if (expectedSaved === undefined) return (await open()).delete('drafts',id)
+  const tx = (await open()).transaction('drafts','readwrite')
+  if ((await tx.store.get(id))?.saved !== expectedSaved) throw new Error('草稿已在别处修改，请刷新后核对。')
+  await tx.store.delete(id)
+  await tx.done
+}
+export async function changes():Promise<Delta[]> {
+  const tx = (await open()).transaction(['changes','events'])
+  const [legacy,events,keys] = await Promise.all([
+    tx.objectStore('changes').getAll(),tx.objectStore('events').getAll(),tx.objectStore('events').getAllKeys()
+  ])
+  await tx.done
+  return [...legacy,...events.map((event,i)=>({...event,sequence:keys[i]}))]
+}
 export const getCache = async (key:string) => (await open()).get('cache',key)
 export async function setCache(key:string, value:Snapshot|string) { await (await open()).put('cache',value,key) }
-export const clearCache = async () => (await open()).clear('cache')
+export async function pendingCleanup() {
+  return (await (await open()).getAllKeys('cache')).filter(key=>key.startsWith('cleanup:')).map(key=>key.slice(8))
+}
+export async function dropCleanup(branch:string) { await (await open()).delete('cache',`cleanup:${branch}`) }
+export async function clearCache() {
+  const tx = (await open()).transaction('cache','readwrite')
+  const keys = await tx.store.getAllKeys()
+  for (const key of keys) if (key !== 'checkpoint' && !key.startsWith('cleanup:')) await tx.store.delete(key)
+  await tx.done
+}
 
 export async function saveDraft(draft:Draft) {
   const prev = draft.saved
@@ -35,18 +61,49 @@ export async function saveDraft(draft:Draft) {
 }
 
 export async function finalize(draft:Draft, delta:Delta) {
-  const tx = (await open()).transaction(['changes','drafts'],'readwrite')
-  const store = tx.objectStore('changes')
-  const prev = await store.get(delta.entry.path)
-  // 再次编辑时，前一次提交的插图可能还没部署到 Pages。
-  if (prev) delta.attachments.push(...prev.attachments.filter(a => !delta.attachments.some(b=>b.path===a.path)))
-  await store.put(delta,delta.entry.path)
+  const tx = (await open()).transaction(['events','drafts'],'readwrite')
+  const store = tx.objectStore('events')
+  const existing = delta.operationId ? await store.index('operationId').getKey(delta.operationId) : undefined
+  if (existing !== undefined) {
+    const prior = await store.get(existing)
+    if (prior?.commit !== delta.commit || prior.entry.path !== delta.entry.path || prior.removedPath !== delta.removedPath) {
+      throw new Error('草稿已在别处提交，请刷新后核对。')
+    }
+    delta.sequence = existing
+  } else {
+    delta.sequence = await store.add(delta)
+  }
   const ds = tx.objectStore('drafts')
   if ((await ds.get(draft.id))?.saved === draft.saved) await ds.delete(draft.id)
   await tx.done
 }
 export async function retire(delta:Delta) {
-  const tx = (await open()).transaction('changes','readwrite')
-  if ((await tx.store.get(delta.entry.path))?.commit === delta.commit) await tx.store.delete(delta.entry.path)
+  const tx = (await open()).transaction(['changes','events'],'readwrite')
+  if (delta.sequence !== undefined) {
+    const events = tx.objectStore('events')
+    if ((await events.get(delta.sequence))?.commit === delta.commit) await events.delete(delta.sequence)
+  } else {
+    const changes = tx.objectStore('changes')
+    if ((await changes.get(delta.entry.path))?.commit === delta.commit) await changes.delete(delta.entry.path)
+  }
+  await tx.done
+}
+export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previous?:string) {
+  const tx = (await open()).transaction(['cache','changes','events'],'readwrite')
+  const cache = tx.objectStore('cache')
+  const current = await cache.get('checkpoint')
+  if (current && typeof current !== 'string' && current.sourceCommit !== previous) throw new Error('索引已在别处更新，请刷新重试。')
+  for (const delta of retired) {
+    if (delta.cleanupBranch) await cache.put(delta.cleanupBranch,`cleanup:${delta.cleanupBranch}`)
+    if (delta.sequence !== undefined) {
+      const events = tx.objectStore('events')
+      if ((await events.get(delta.sequence))?.commit === delta.commit) await events.delete(delta.sequence)
+    } else {
+      const changes = tx.objectStore('changes')
+      if ((await changes.get(delta.entry.path))?.commit === delta.commit) await changes.delete(delta.entry.path)
+    }
+  }
+  await cache.put(snapshot,'checkpoint')
+  await cache.put(snapshot,'index')
   await tx.done
 }

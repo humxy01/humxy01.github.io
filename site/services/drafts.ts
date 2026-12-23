@@ -50,13 +50,13 @@ export async function abandonJob(draft:Draft) {
   await saveDraft(draft)
 }
 export function download(draft:Draft,zip=false) {
-  const md=draft.job?.markdown || serialize(draft.meta,draft.body)
+  const md=draft.move?.markdown || draft.job?.markdown || serialize(draft.meta,draft.body)
   if(!zip) return fileDownload(new Blob([md],{type:'text/markdown;charset=utf-8'}),`${draft.meta.slug}.md`)
   return exportArchive(draft,md)
 }
 async function exportArchive(draft:Draft,md:string) {
   const {zipSync,strToU8}=await import('fflate')
-  const entries:Record<string,Uint8Array>={[draft.path]:strToU8(md)}
+  const entries:Record<string,Uint8Array>={[draft.move?.source||draft.path]:strToU8(md)}
   for(const a of draft.attachments) entries[a.path]=new Uint8Array(await a.blob.arrayBuffer())
   fileDownload(new Blob([new Uint8Array(zipSync(entries,{level:0}))]),`${draft.meta.slug}.zip`)
 }
@@ -68,6 +68,6 @@ export async function copyPR(draft:Draft) {
   if(!ready) throw new Error('请先配置仓库。')
   const base=encodeURIComponent(github.branch)
   const href=draft.job?.branch?`${repoURL}/compare/${base}...${encodeURIComponent(draft.job.branch)}?expand=1`:
-    draft.baseSha?`${repoURL}/edit/${base}/${draft.path}`:`${repoURL}/new/${base}?filename=${encodeURIComponent(draft.path)}`
+    draft.baseSha?`${repoURL}/edit/${base}/${draft.move?.source||draft.path}`:`${repoURL}/new/${base}?filename=${encodeURIComponent(draft.path)}`
   await navigator.clipboard.writeText(href)
 }

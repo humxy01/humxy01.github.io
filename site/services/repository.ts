@@ -1,27 +1,43 @@
 import type { Snapshot, Entry, Draft, Delta, Attachment } from '../types'
-import { authorEntry,config,url } from '../config'
+import { authorEntry,config,github,ready,url } from '../config'
 import { api } from './auth'
 import * as store from './storage'
 import { publish } from './publisher'
-import { trashExpiry } from '../shared/retention'
+import { publishMove } from './trash'
 
 export async function merge(snapshot:Snapshot, changes:Delta[], included?:(commit:string, head:string)=>Promise<boolean>) {
-  const entries = new Map(snapshot.documents.map(e=>[e.path,e]))
-  if (snapshot.about) entries.set(snapshot.about.path,snapshot.about)
+  const deployed = new Map([...snapshot.documents,...snapshot.trash||[]].map(e=>[e.path,e]))
+  if (snapshot.about) deployed.set(snapshot.about.path,snapshot.about)
+  const entries = new Map(deployed)
   const retired:Delta[] = [], active:Delta[] = []
+  let prefix = true
   for (const delta of changes) {
-    const remote = entries.get(delta.entry.path)
-    const expiry=delta.entry.deleted && !remote ? trashExpiry(delta.entry.deletedAt) : undefined
-    const purged=expiry!==undefined && Boolean(snapshot.sourceCommit) && Date.parse(snapshot.generatedAt)>=expiry
-    if (purged || remote?.contentSha === delta.entry.contentSha || snapshot.sourceCommit === delta.commit ||
-        (snapshot.sourceCommit && included && await included(delta.commit,snapshot.sourceCommit).catch(()=>false))) {
+    const found = deployed.get(delta.entry.path)
+    const verified = Boolean(snapshot.sourceCommit) && (snapshot.sourceCommit === delta.commit ||
+      (included && await included(delta.commit,snapshot.sourceCommit).catch(()=>false)))
+    // Identical text is enough for an ordinary edit, but never for a move:
+    // a restore can write the exact same blob as an older deployment.
+    const sameEdit = !delta.removedPath && found?.contentSha === delta.entry.contentSha
+    if (prefix && (verified || sameEdit)) {
       retired.push(delta)
     } else {
+      prefix = false
+      if (delta.removedPath) entries.delete(delta.removedPath)
       entries.set(delta.entry.path,delta.entry)
       active.push(delta)
     }
   }
   return {entries,retired,active}
+}
+
+async function publicAncestry(commit:string,head:string) {
+  if (!ready || !/^[a-f0-9]{40}$/.test(commit) || !/^[a-f0-9]{40}$/.test(head)) return false
+  const response = await fetch(`https://api.github.com/repos/${github.username}/${github.repo}/compare/${commit}...${head}?per_page=1`,{
+    credentials:'omit',cache:'no-store',headers:{Accept:'application/vnd.github+json'},signal:AbortSignal.timeout(7000)
+  })
+  if (!response.ok) return false
+  const comparison = await response.json()
+  return comparison.status==='ahead' || comparison.status==='identical'
 }
 
 const empty:Snapshot = {version:1,sourceCommit:'',generatedAt:'',documents:[]}
@@ -31,6 +47,13 @@ let overlays:Delta[] = []
 export let offline = false
 export const articles = (deleted=false) => [...list.values()].filter(e=>e.path!==config.aboutPath && Boolean(e.deleted)===deleted).sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated))
 export const about = () => list.get(config.aboutPath)
+export function pendingAttachments(path:string) {
+  const found = new Map<string,Attachment>()
+  for (const delta of overlays) if (delta.entry.path===path) {
+    for (const attachment of delta.attachments) found.set(attachment.path,attachment)
+  }
+  return [...found.values()]
+}
 export function imageResolver(extra:Attachment[]=[]) {
   const urls = new Map<string,string>()
   const images = [...extra,...overlays.flatMap(d=>d.attachments)]
@@ -45,35 +68,52 @@ export function imageResolver(extra:Attachment[]=[]) {
   }
 }
 export async function sync() {
-  let fresh = false
+  let fresh:Snapshot|null = null
   try {
     const response = await fetch(url('index.json'),{cache:'no-cache',signal:AbortSignal.timeout(7000)})
     if (!response.ok) throw new Error()
     const data = await response.json()
-    if (!Array.isArray(data.documents)) throw new Error()
-    snapshot = data
-    fresh = true
-    await store.setCache('index',snapshot).catch(()=>{})
-  } catch {
-    const cached = await store.getCache('index').catch(()=>null)
-    if (cached && typeof cached !== 'string') snapshot = cached
-  }
+    if (!Array.isArray(data.documents) || (data.trash && !Array.isArray(data.trash))) throw new Error()
+    fresh = data
+  } catch { /* Continue with a last verified snapshot. */ }
   offline = !fresh
+  const checkpoint = authorEntry ? await store.getCache('checkpoint').catch(()=>null) : null
+  const checked = checkpoint && typeof checkpoint !== 'string' ? checkpoint : null
   const client = fresh && api()
+  const checkedCommits = new Map<string,Promise<boolean>>()
+  const included = fresh ? (commit:string,head:string) => {
+    const key=`${commit}:${head}`
+    if (!checkedCommits.has(key)) checkedCommits.set(key,client ? client.isIncluded(commit,head) : publicAncestry(commit,head))
+    return checkedCommits.get(key)!
+  } : undefined
+  if (fresh && checked?.sourceCommit && checked.sourceCommit !== fresh.sourceCommit &&
+      !(await included!(checked.sourceCommit,fresh.sourceCommit).catch(()=>false))) {
+    // A CDN or offline cache must never roll back a snapshot whose journal
+    // prefix has already been retired.
+    snapshot = checked
+    offline = true
+  } else if (fresh) snapshot = fresh
+  else {
+    const cached = await store.getCache('index').catch(()=>null)
+    snapshot = checked || (cached && typeof cached !== 'string' ? cached : snapshot)
+  }
   const changes = authorEntry ? await store.changes().catch(()=>[]) : []
-  const result = await merge(snapshot,changes,client ? client.isIncluded.bind(client) : undefined)
+  const result = await merge(snapshot,changes,authorEntry ? included : undefined)
   list = result.entries
   overlays = result.active
-  if (fresh) await Promise.all(result.retired.map(async d=>{
-    if (d.cleanupBranch) {
-      if (!client) return
-      await client.removeStage(d.cleanupBranch)
+  if (authorEntry) {
+    const pending = await store.drafts().catch(()=>[])
+    for (const draft of pending) if (draft.move?.commit) list.delete(draft.move.source)
+    if (fresh) await store.acceptSnapshot(snapshot,result.retired,checked?.sourceCommit).catch(()=>{offline=true})
+    if (client) {
+      for (const branch of await store.pendingCleanup().catch(()=>[])) {
+        try { await client.removeStage(branch); await store.dropCleanup(branch) } catch { /* Retry next sync. */ }
+      }
     }
-    await store.retire(d)
-  }).map(task=>task.catch(()=>{})))
+  } else if (fresh) await store.setCache('index',snapshot).catch(()=>{})
 }
 export async function load(entry:Entry) {
-  const local = overlays.find(d=>d.entry.path===entry.path)
+  const local = overlays.findLast(d=>d.entry.path===entry.path && d.entry.contentSha===entry.contentSha)
   if (local) return local.markdown
   const cached = await store.getCache(entry.contentSha).catch(()=>null)
   if (typeof cached === 'string') return cached
@@ -84,13 +124,16 @@ export async function load(entry:Entry) {
   return text
 }
 export async function submit(draft:Draft, progress?:(s:string)=>void) {
-  if (!draft.job) draft.meta.updated = new Date().toISOString()
-  const delta = await publish(draft,api(),async d=>{
-    await store.saveDraft(d)
-    if (d.job) progress?.(`提交中 · 已传 ${d.job.uploaded.length} 张图`)
-  })
+  if (!draft.job && !draft.move) draft.meta.updated = new Date().toISOString()
+  const delta = draft.move ? await publishMove(draft,api(),store.saveDraft) :
+    await publish(draft,api(),async d=>{
+      await store.saveDraft(d)
+      if (d.job) progress?.(`提交中 · 已传 ${d.job.uploaded.length} 张图`)
+    })
+  delta.operationId = draft.id
   await store.finalize(draft,delta)
+  if (delta.removedPath) list.delete(delta.removedPath)
   list.set(delta.entry.path,delta.entry)
-  overlays = [...overlays.filter(d=>d.entry.path!==delta.entry.path),delta]
+  if (!overlays.some(d=>d.sequence===delta.sequence)) overlays = [...overlays,delta]
   return delta.entry
 }

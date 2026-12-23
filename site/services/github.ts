@@ -1,8 +1,8 @@
 import type { Repo } from '../types'
+import { archivePath, documentPath, movePaths } from '../shared/paths'
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
 const staging = new RegExp(`^notes-${uuid}$`)
-const documentPath = /^docs\/[a-z0-9_-]+\.md$/
 const assetPath = /^assets\/\d{4}\/[\w-]+\/[\w-][\w.-]*\.(?:png|jpe?g|webp|gif|svg|avif)$/i
 const uploadPath = new RegExp(`^assets/\\d{4}/[a-z0-9_-]+/img-${uuid}\\.(?:png|jpg|webp|gif)$`)
 
@@ -117,7 +117,7 @@ export class GitHub {
   }
 
   async readAt(path: string, commit?: string) {
-    if (!documentPath.test(path)) throw new Error('无效的文档路径')
+    if (!documentPath.test(path) && !archivePath.test(path)) throw new Error('无效的文档路径')
     const file = await this.#file(path, commit)
     if (!file) return null
     if (file.encoding !== 'base64') throw new Error('无法读取文档内容')
@@ -159,6 +159,50 @@ export class GitHub {
       message: `Publish ${path}`, branch, content: encode(bytes), sha: previous === undefined ? undefined : sha(previous),
     })
     return { commit: sha(result.commit.sha), blob: sha(result.content.sha) }
+  }
+
+  async moveDocument(
+    opts: { from: string; to: string; sha: string; expectedCommit?: string; aboutPath: string },
+    onCommit: (commit: string) => Promise<void>,
+  ): Promise<{ commit: string; blob: string }> {
+    const { from, to, aboutPath } = opts
+    if (!movePaths(from, to, aboutPath)) throw new Error('无效的文档移动路径')
+    const blob = sha(opts.sha)
+    let expected = opts.expectedCommit === undefined ? undefined : sha(opts.expectedCommit)
+
+    for (let retry = 0; ; retry++) {
+      const head = await this.head()
+      const source = await this.#file(from, head)
+      const destination = await this.#file(to, head)
+      if (expected && await this.isIncluded(expected, head)) {
+        if (!source && destination?.sha === blob) return { commit: expected, blob }
+        throw new Error('文档冲突：远端文件已更改')
+      }
+      if (source?.sha !== blob || destination) throw new Error('文档冲突：远端文件已更改')
+
+      const base = await this.#request<{ tree: { sha: string } }>(`/git/commits/${head}`)
+      const tree = await this.#request<{ sha: string }>('/git/trees', 'POST', {
+        base_tree: sha(base.tree.sha),
+        tree: [
+          { path: from, mode: '100644', type: 'blob', sha: null },
+          { path: to, mode: '100644', type: 'blob', sha: blob },
+        ],
+      })
+      const commit = await this.#request<{ sha: string }>('/git/commits', 'POST', {
+        message: `Move ${from} to ${to}`, tree: sha(tree.sha), parents: [head],
+      })
+      expected = sha(commit.sha)
+      await onCommit(expected) // Keep the recovery handle before making the move visible.
+      try {
+        await this.#request(`/git/refs/heads/${this.#branch}`, 'PATCH', { sha: expected, force: false })
+        return { commit: expected, blob }
+      } catch (error) {
+        // The ref may have advanced, or the response may have been lost after it advanced.
+        // Recheck the fixed-head files and our saved commit before attempting another write.
+        if (retry < 1 && (!(error instanceof GitHubError) || [409, 422].includes(error.status))) continue
+        throw error
+      }
+    }
   }
 
   async promote(base: string, tip: string, changes: Map<string, string>) {

@@ -32,7 +32,13 @@ export async function edit(slug:string,isAbout=false):Promise<Page> {
 }
 export async function editor(id:string):Promise<Page> {
   const draft=await getDraft(id)
-  return draft?workbench(draft):missing()
+  if(!draft)return missing()
+  if(draft.move) return {node:el('section','manage',link('返回草稿箱','#/drafts','ink',ArrowLeft),
+    el('h1','','移动任务待核对'),el('p','muted',`${draft.move.source} → ${draft.move.target}。原文已保存在本地，不能在此编辑；请下载备份或从草稿箱重新提交。`),
+    exportsFor(draft),button('重新提交',async()=>{
+      const entry=await submit(draft);location.hash=entry.deleted?'#/trash':`#/docs/${entry.slug}`
+    },'btn primary',Send))}
+  return workbench(draft)
 }
 function workbench(d:Draft):Page {
   const node=el('section','editor'), m=d.meta, isAbout=d.path===config.aboutPath

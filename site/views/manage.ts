@@ -5,7 +5,7 @@ import { clearCache,drafts,dropDraft } from '../services/storage'
 import { abandonJob,download,copyPR } from '../services/drafts'
 import { articles,submit } from '../services/repository'
 import { kinds,type Draft } from '../types'
-import { trashExpiry,trashRetention } from '../shared/retention'
+import { checkMoveAbandon } from '../services/trash'
 import { button,el,icon,input,link,theme,setTheme,toast,type Page } from '../components/ui'
 import { toggleDelete } from './reader'
 
@@ -57,7 +57,7 @@ export async function settings():Promise<Page> {
 }
 export function exportsFor(d:Draft) {
   const row=el('div','row',button('下载 .md',()=>download(d),'ink',Download),button('复制提 PR 链接',async()=>{
-    await copyPR(d);toast(d.job?.branch?'已复制比较链接，提交前请核对分支文件。':'已复制 GitHub 文件入口，请粘贴内容并选择新分支提 PR。')
+    await copyPR(d);toast(d.move?'已复制源文件入口；手动提 PR 需同时删除源文件并新增目标文件。':d.job?.branch?'已复制比较链接，提交前请核对分支文件。':'已复制 GitHub 文件入口，请粘贴内容并选择新分支提 PR。')
   },'ink',Link2))
   if(d.attachments.length) row.append(button('含本地图片的 ZIP',()=>download(d,true),'ink',Download))
   return row
@@ -69,14 +69,18 @@ export async function draftList():Promise<Page> {
   for(const d of items) {
     const card=el('section','sheet panel',el('small','muted',`${kinds[d.meta.type]} · ${new Date(d.saved).toLocaleString('zh-CN')}`),el('h2','',d.meta.title||'未命名笔记'))
     if(d.job) card.append(el('small','danger',`等待重试 · 已传 ${d.job.uploaded.length} 张图`))
+    if(d.move) card.append(el('small','danger',`移动待核对 · ${d.move.source} → ${d.move.target}`))
     const row=exportsFor(d)
     if(writer) {
-      row.prepend(link(d.job?'查看进度':'继续写',`#/drafts/${d.id}`,'ink',Pencil),button('重新提交',async()=>{
+      if(!d.move) row.prepend(link(d.job?'查看进度':'继续写',`#/drafts/${d.id}`,'ink',Pencil))
+      row.prepend(button('重新提交',async()=>{
         const entry=await submit(d); location.hash=entry.path===config.aboutPath?'#/about':entry.deleted?'#/trash':`#/docs/${entry.slug}`
       },'ink',RotateCcw))
       row.append(button('删除',async()=>{
-        if(!confirm('永久删除这份本地草稿和未发布的图片？')) return
-        await abandonJob(d); await dropDraft(d.id); location.reload()
+        if(!confirm(d.move?'确定丢弃这份本地移动任务？不会撤销已发生的 GitHub 提交，请先下载备份。':'永久删除这份本地草稿和未发布的图片？')) return
+        if(d.move) checkMoveAbandon(d)
+        else await abandonJob(d)
+        await dropDraft(d.id,d.saved); location.reload()
       },'ink danger',Trash2))
     }
     card.append(row); node.append(card)
@@ -86,11 +90,10 @@ export async function draftList():Promise<Page> {
 }
 export function trash():Page {
   const items=articles(true)
-  const node=el('section','manage',el('h1','','回收站'),el('p','muted','移入回收站满 30 天后，GitHub Actions 每日清理当前分支中的文档，并重新发布网站。提交历史和旧缓存不会因此清除。'))
+  const node=el('section','manage',el('h1','','回收站'),el('p','muted','文档保留在 GitHub 仓库的 trash/ 目录，不设自动清理期限；旧版在 docs/ 中标记删除的文档也可恢复。公开仓库、Git 历史、Pages 旧部署、缓存和图片仍可能被他人访问。'))
   for(const entry of items) {
-    const expiry=trashExpiry(entry.deletedAt)
-    const expires=expiry!==undefined ? `移入时间 ${new Date(expiry-trashRetention).toLocaleString('zh-CN')} · 最早 ${new Date(expiry).toLocaleString('zh-CN')} 后清理（文件最近提交也须满 30 天）` : '缺少有效移入时间，不会自动清理'
-    node.append(el('div','sheet panel row',el('div','',el('strong','',entry.title),el('p','muted',expires)),button('恢复',()=>toggleDelete(entry),'btn push',RotateCcw)))
+    const location=entry.path.startsWith('trash/')?`仓库路径 ${entry.path} · 不会自动删除`:`旧版软删除 · ${entry.path} · 不会自动删除`
+    node.append(el('div','sheet panel row',el('div','',el('strong','',entry.title),el('p','muted',location)),button('恢复',()=>toggleDelete(entry),'btn push',RotateCcw)))
   }
   if(!items.length) node.append(el('p','sheet empty','回收站是空的。'))
   return {node}

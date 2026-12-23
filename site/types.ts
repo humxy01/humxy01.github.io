@@ -8,10 +8,11 @@ export interface Meta {
 export interface Entry extends Meta {
   path: string; contentSha: string; searchText: string; cover: string; imageCount: number; wordCount: number; language: string
 }
-export interface Snapshot { version: number; sourceCommit: string; generatedAt: string; documents: Entry[]; about?: Entry }
+export interface Snapshot { version: number; sourceCommit: string; generatedAt: string; documents: Entry[]; trash?: Entry[]; about?: Entry }
 export interface Attachment { path: string; blob: Blob }
 export interface Job { id: string; markdown: string; branch?: string; base?: string; uploaded: string[] }
+export interface MoveJob { source: string; target: string; sourceSha: string; markdown: string; commit?: string }
 export interface Draft {
-  id: string; meta: Meta; body: string; path: string; baseSha?: string; attachments: Attachment[]; saved: number; job?: Job
+  id: string; meta: Meta; body: string; path: string; baseSha?: string; attachments: Attachment[]; saved: number; job?: Job; move?: MoveJob
 }
-export interface Delta { cleanupBranch?:string; entry: Entry; markdown: string; commit: string; attachments: Attachment[] }
+export interface Delta { cleanupBranch?:string; entry: Entry; markdown: string; commit: string; attachments: Attachment[]; removedPath?: string; operationId?: string; sequence?: number }
