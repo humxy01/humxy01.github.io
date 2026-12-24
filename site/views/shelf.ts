@@ -6,6 +6,7 @@ import { archiveYears, articlesInMonth, type ArchiveYear } from '../services/arc
 import { importFile } from '../services/drafts'
 import { articles, imageResolver } from '../services/repository'
 import { search } from '../services/search'
+import { cleanLegacyPreview } from '../shared/documents'
 import { kinds,type Entry } from '../types'
 
 function mark(text:string,q:string) {
@@ -31,7 +32,8 @@ function card(e:Entry,src:(path:string)=>string,q='',snippet='') {
   if(e.type==='walkthrough' && e.cover) {
     const cover=picture(src(e.cover),'','cover'); cover.onerror=()=>cover.remove(); a.append(cover)
   }
-  a.append(head,el('h2','',mark(e.title,q)),el('p','',mark(snippet||e.summary,q)),footer)
+  const preview=e.preview ?? cleanLegacyPreview(e.summary,Array.from(e.summary).length===120)
+  a.append(head,el('h2','',mark(e.title,q)),el('p','',mark(q&&snippet?snippet:preview,q)),footer)
   return a
 }
 function identity() {

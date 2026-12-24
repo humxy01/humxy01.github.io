@@ -49,6 +49,16 @@ it('routes section and document links with stable unique TOC ids and clean label
   expect(links[3].relList.contains('noopener')).toBe(true)
 })
 
+it('anchors first-level body headings alongside second- and third-level headings', () => {
+  history.replaceState(null, '', '#/docs/here')
+  const root = note(markdownLines('# Centos7 更换yum源', '## Centos7 更换yum源', '### 详情'))
+  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3')]
+  expect(headings.map(heading => heading.id)).toEqual(['centos7-更换yum源', 'centos7-更换yum源-2', '详情'])
+  expect(headings[0].textContent).toBe('Centos7 更换yum源')
+  expect(decodeURIComponent(headings[0].querySelector('a')?.hash ?? '')).toBe('#/docs/here?section=centos7-更换yum源')
+  expect(headings[0].querySelector('a')?.getAttribute('aria-label')).toBe('链接到Centos7 更换yum源')
+})
+
 it('shows legacy comment-and-arrow link lists as one readable link without changing destinations', () => {
   const url = 'https://geekdaxue.co/read/skydeity@linux/oasvid'
   const root = note(`- <!-- 这是一个链接，标题为：《容器学习》 --> 《容器学习》 --> [《容器学习》](https://example.org/study)
@@ -60,7 +70,7 @@ it('shows legacy comment-and-arrow link lists as one readable link without chang
   expect(named.querySelector('a')?.getAttribute('href')).toBe('https://example.org/study')
   expect(named.querySelector('a')?.getAttribute('target')).toBe('_blank')
   expect(named.querySelector('a')?.rel).toContain('noopener')
-  expect(bare.textContent?.trim()).toBe('极客： geekdaxue.co/read/skydeity@linux/oasvid')
+  expect(bare.textContent?.trim()).toBe('极客： https://geekdaxue.co/read/skydeity@linux/oasvid')
   expect(bare.querySelectorAll('a')).toHaveLength(1)
   expect(bare.querySelector('a')?.getAttribute('href')).toBe(url)
   expect(bare.querySelector('a')?.title).toBe(url)
@@ -79,7 +89,7 @@ it('collapses outline entries with a comment followed directly by one link', () 
   expect(named.textContent?.trim()).toBe('《容器学习》')
   expect(named.querySelectorAll('a')).toHaveLength(1)
   expect(named.querySelector('a')?.getAttribute('href')).toBe('https://example.org/study')
-  expect(bare.textContent?.trim()).toBe('极客： geekdaxue.co/read/skydeity@linux/oasvid')
+  expect(bare.textContent?.trim()).toBe('极客： https://geekdaxue.co/read/skydeity@linux/oasvid')
   expect(bare.querySelectorAll('a')).toHaveLength(1)
   expect(bare.querySelector('a')?.getAttribute('href')).toBe(url)
   expect(mismatched.textContent).toContain('这是一个链接，标题为')
@@ -95,7 +105,7 @@ it('collapses standalone comment-and-link paragraphs without altering other para
     '```text', `<!-- 这是一个链接，标题为：${url} --> ${url}`, '```'
   ))
   const [bare, named, mismatched] = [...root.querySelectorAll('p')]
-  expect(bare.textContent).toBe('developer.aliyun.com/mirror/centos')
+  expect(bare.textContent).toBe('https://developer.aliyun.com/mirror/centos')
   expect(bare.querySelectorAll('a')).toHaveLength(1)
   expect(bare.querySelector('a')?.getAttribute('href')).toBe(url)
   expect(named.textContent).toBe('《安装指南》')
@@ -112,7 +122,7 @@ it('shortens only long automatic URLs and preserves explicit labels and code', (
   ))
   const [bare, named, code] = [...root.querySelectorAll('li')]
   const link = bare.querySelector('a')!
-  expect(link.textContent).toMatch(/^example\.org\/a\/very\/long\/link/)
+  expect(link.textContent).toMatch(/^https:\/\/example\.org\/a\/very\/long/)
   expect(link.textContent?.length).toBeLessThan(59)
   expect(link.getAttribute('href')).toBe(url)
   expect(link.title).toBe(url)
@@ -121,6 +131,17 @@ it('shortens only long automatic URLs and preserves explicit labels and code', (
   expect(named.querySelector('a')?.getAttribute('href')).toBe(url)
   expect(code.querySelector('a')).toBeNull()
   expect(root.querySelector('pre code')?.textContent).toBe(url)
+})
+
+it('keeps http and https visible on short links as well as in their destinations', () => {
+  const http = 'http://www.runoob.com/linux/linux-tutorial.html'
+  const https = 'https://example.org/short'
+  const root = note(markdownLines(`- <!-- 这是一个链接，标题为：${http} --> ${http}`, `- ${https}`))
+  const [legacy, ordinary] = [...root.querySelectorAll('li a')]
+  expect(legacy.textContent).toBe(http)
+  expect(legacy.getAttribute('href')).toBe(http)
+  expect(ordinary.textContent).toBe(https)
+  expect(ordinary.getAttribute('href')).toBe(https)
 })
 
 it('leaves unrelated, unsafe and inconsistent legacy-like text unchanged', () => {

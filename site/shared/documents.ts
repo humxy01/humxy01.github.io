@@ -48,6 +48,18 @@ export function assetPath(src: string): string {
     ? src.slice(3) : ''
 }
 
+export function cleanLegacyPreview(text: string, clipped = false): string {
+  const withArrow = /<!--\s*这是一个链接，标题为：\s*([^\s<>][^<>]*?)\s*-->\s*\1\s*(?:-->|→)\s*\1(?=\s|$|<)/gu
+  const direct = /<!--\s*这是一个链接，标题为：\s*([^\s<>][^<>]*?)\s*-->\s*\1(?=\s|$|<)/gu
+  const cleaned = text.replace(withArrow, (_, title: string) => title).replace(direct, (_, title: string) => title)
+  if (!clipped) return cleaned
+  const start = cleaned.lastIndexOf('<!--')
+  if (start < 0 || cleaned.slice(start).includes('-->')) return cleaned
+  const rest = cleaned.slice(start + 4).trimStart()
+  const marker = '这是一个链接，标题为：'
+  return marker.startsWith(rest) || rest.startsWith(marker) ? `${cleaned.slice(0, start).trimEnd()}…` : cleaned
+}
+
 // Parse only, never render. See even destinations Markdown-it would silently
 // discard, so a forbidden scheme fails validation instead of passing unnoticed.
 const parser = new MarkdownIt({ html: false })
@@ -58,6 +70,7 @@ function inspect(body: string) {
   const images = new Set<string>()
   const text: string[] = []
   const intro: string[] = []
+  const cleanIntro: string[] = []
   let beforeCode = true
   let language = ''
   let heading = ''
@@ -70,24 +83,36 @@ function inspect(body: string) {
     }
     if (token.type !== 'inline') continue
     let line = ''
+    let plain = ''
+    let display = ''
     for (const child of token.children ?? []) {
+      let part = ''
       if (child.type === 'image') {
         const path = assetPath(child.attrGet('src') ?? '')
         if (!path) throw new Error('图片必须使用 ../assets/年份/标识/文件名 的相对路径')
         images.add(path)
-        line += child.content
+        part = child.content
       } else if (child.type === 'text' || child.type === 'code_inline') {
         if (child.type === 'text' && /<img\b/i.test(child.content)) throw new Error('请使用 Markdown 图片语法')
-        line += child.content
-      } else if (child.type === 'softbreak' || child.type === 'hardbreak') line += ' '
+        part = child.content
+      } else if (child.type === 'softbreak' || child.type === 'hardbreak') part = ' '
+      line += part
+      if (child.type === 'code_inline') {
+        display += cleanLegacyPreview(plain) + part
+        plain = ''
+      } else plain += part
     }
     text.push(line)
     if (tokens[i - 1]?.type === 'heading_open') heading ||= line
-    else if (beforeCode && line.trim()) intro.push(line.trim())
+    else if (beforeCode && line.trim()) {
+      intro.push(line.trim())
+      cleanIntro.push((display + cleanLegacyPreview(plain)).trim())
+    }
   }
   const searchText = text.join(' ').replace(/\s+/g, ' ').trim()
   const summary = Array.from(intro.join(' ')).slice(0, 120).join('')
-  return { images: [...images], searchText, summary, language, heading }
+  const preview = Array.from(cleanIntro.join(' ')).slice(0, 120).join('')
+  return { images: [...images], searchText, summary, preview, language, heading }
 }
 
 export function imagePaths(body: string): string[] {
@@ -100,13 +125,14 @@ export function makeEntry(path: string, markdown: string, sha: string): Entry {
   const type = meta.type ?? 'note'
   const tags = meta.tags ?? []
   if (type === 'essay' && (!meta.summary || !tags.length)) throw new Error(`${path}：长文必须填写摘要和标签`)
-  const { images, searchText, summary, language, heading } = inspect(body)
+  const { images, searchText, summary, preview, language, heading } = inspect(body)
   const slug = (originalPath(path) || path).split('/').at(-1)!.replace(/\.md$/i, '')
   const created = meta.created || meta.updated || ''
   return {
     path, contentSha: sha, slug, type, tags,
     title: meta.title || heading || slug,
     summary: meta.summary || summary,
+    ...(!meta.summary && preview !== summary && { preview }),
     category: meta.category || '', created, updated: meta.updated || created,
     deleted: path.startsWith('trash/') || (meta.deleted ?? false), ...(meta.deletedAt && { deletedAt: meta.deletedAt }),
     searchText, language, cover: images[0] || '', imageCount: images.length,

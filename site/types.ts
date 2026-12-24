@@ -7,6 +7,7 @@ export interface Meta {
 }
 export interface Entry extends Meta {
   path: string; contentSha: string; searchText: string; cover: string; imageCount: number; wordCount: number; language: string
+  preview?: string
 }
 export interface Snapshot { version: number; sourceCommit: string; generatedAt: string; documents: Entry[]; trash?: Entry[]; about?: Entry }
 export interface Attachment { path: string; blob: Blob }

@@ -131,7 +131,7 @@ function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
   const section = (id: string) => route.startsWith('#/') ? `${route}?section=${encodeURIComponent(id)}` : `#${encodeURIComponent(id)}`
   const ids = new Set<string>()
   let step = 0
-  for (const heading of root.querySelectorAll<HTMLElement>('h2,h3')) {
+  for (const heading of root.querySelectorAll<HTMLElement>('h1,h2,h3')) {
     const base = sectionId(heading.textContent ?? '')
     let id = base
     for (let n = 2; ids.has(id); n++) id = `${base}-${n}`
@@ -195,7 +195,7 @@ function tidyLinks(root: HTMLElement) {
     if (link.closest('li,p')?.textContent?.includes('<!-- 这是一个链接，标题为：')) continue
     try {
       const url = new URL(href)
-      const address = `${url.host}${url.pathname}${url.search}${url.hash}`
+      const address = /^https?:\/\//i.test(label) ? label : `${url.host}${url.pathname}${url.search}${url.hash}`
       link.textContent = address.length > 58 ? `${address.slice(0, 34)}…${address.slice(-17)}` : address
       link.title = href
       link.setAttribute('aria-label', href)

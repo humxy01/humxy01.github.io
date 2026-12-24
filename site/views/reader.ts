@@ -54,7 +54,7 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
     },'ink',MoveHorizontal)
     const label=el('span','',node.classList.contains('wide')?'标准宽度':'加宽');width.append(label);actions.append(width)
   }
-  const headings=[...prose.querySelectorAll<HTMLElement>('h2,h3')]
+  const headings=[...prose.querySelectorAll<HTMLElement>('h1,h2,h3')]
   const toc=el('aside','toc',el('h3','','这篇写了什么'))
   const links=headings.map((h,i)=>{
     h.id ||= `part-${i+1}`

@@ -592,18 +592,47 @@ try {
   assert.equal(await named.locator('.mode').innerText(),'当前为作者模式')
   await named.close()
 
-  // A deployed multi-year fixture also proves month results are not capped by homeRecentCount.
   const fixture=(slug,created,updated=created)=>({
     path:`docs/${slug}.md`,contentSha:hash(slug),slug,type:'note',tags:[],title:slug,summary:slug,
     category:'',created,updated,deleted:false,searchText:slug,language:'',cover:'',imageCount:0,wordCount:1
   })
+  const sourceUrl='https://developer.aliyun.com/mirror/centos'
+  const legacySummary='目录 <!-- 这是一个链接，标题为：《容器学习》 --> 《容器学习》'
+  const legacyEntry={...fixture('legacy-preview','2026-06-01'),title:'链接目录',summary:legacySummary,
+    preview:'目录 《容器学习》',searchText:legacySummary}
+  pagesDocs.set(legacyEntry.path,[
+    '# Centos7 更换yum源','',`<!-- 这是一个链接，标题为：${sourceUrl} --> ${sourceUrl}`,'',
+    '## 下一步','正文'
+  ].join(String.fromCharCode(10)))
+  index.documents=[legacyEntry]
+  await page.setViewportSize({width:1280,height:850})
+  await readGo('#/');await page.locator('.feed .card').waitFor()
+  assert.equal(await page.locator('.feed .card p').innerText(),'目录 《容器学习》')
+  await readGo('#/docs/legacy-preview?section=centos7-更换yum源');await page.locator('.reader .toc').waitFor()
+  assert.equal(await page.locator('.reading > h1').innerText(),'链接目录')
+  assert.deepEqual(await page.locator('.toc a').allTextContents(),['Centos7 更换yum源','下一步'])
+  assert.equal(await page.locator('.reader .prose h1').getAttribute('id'),'centos7-更换yum源')
+  assert.equal(decodeURIComponent(await page.locator('.reader .prose h1 a.heading-anchor').getAttribute('href')),
+    '#/docs/legacy-preview?section=centos7-更换yum源')
+  assert.equal(await page.locator('.reader .prose p a').innerText(),sourceUrl)
+  await page.locator('.toc a').first().click()
+  assert.equal(decodeURIComponent(new URL(page.url()).hash),'#/docs/legacy-preview?section=centos7-更换yum源')
+  index.documents=[{...legacyEntry,preview:undefined}]
+  await readGo('#/');await page.reload();await page.locator('.feed .card').waitFor()
+  assert.equal(await page.locator('.feed .card p').innerText(),'目录 《容器学习》','Old indexes must display safely')
+  index.documents=[{...legacyEntry,preview:undefined,summary:('目录 '.repeat(36)+'<!-- 这是一个链接，标题为：').slice(0,120)}]
+  await page.reload();await page.locator('.feed .card').waitFor()
+  assert.equal(await page.locator('.feed .card p').innerText(),'目录 '.repeat(36).trimEnd()+'…')
+  pagesDocs.delete(legacyEntry.path)
+
+  // A deployed multi-year fixture also proves month results are not capped by homeRecentCount.
   index.documents=[
     ...Array.from({length:8},(_,i)=>fixture(`feb-${i}`,`2026-02-${String(i+1).padStart(2,'0')}`)),
     fixture('march','2026-03-01'),
     fixture('edited-old','2025-12-31T23:30:00-08:00','2027-01-01')
   ]
   await page.setViewportSize({width:1280,height:850})
-  await readGo('#/');await page.locator('.feed .card').first().waitFor()
+  await page.reload();await page.locator('.feed .card').first().waitFor()
   assert.equal(await page.locator('.feed .card').count(),6,'Recent articles remain capped on the default home page')
   assert.equal(await page.locator('.feed .count').innerText(),'共 10 篇')
   assert.deepEqual(await page.locator('.archive-year').allTextContents(),['2026 年9 篇','2025 年1 篇'])
@@ -631,6 +660,6 @@ try {
   assert.deepEqual(await page.locator('.archive-year').allTextContents(),['2026 年9 篇','2025 年1 篇'])
 
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, search, edit, trash/restore, paste/compress, lightbox, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, search, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
 finally {await browser.close()}

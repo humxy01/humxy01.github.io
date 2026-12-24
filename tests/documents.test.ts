@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { assetPath, imagePaths, makeEntry, parse, serialize } from '../site/shared/documents'
+import { assetPath, cleanLegacyPreview, imagePaths, makeEntry, parse, serialize } from '../site/shared/documents'
 import type { Meta, Snapshot } from '../site/types'
 
 const meta: Meta = {
@@ -43,6 +43,36 @@ describe('documents', () => {
     expect(entry.searchText).toContain('git status')
     expect(entry.searchText).not.toContain(meta.summary)
     expect(serialize(entry, body)).not.toContain('contentSha')
+  })
+
+  it('derives a clean card preview before truncation without changing summary or search text', () => {
+    const url = 'http://example.org/centos'
+    const rows = Array.from({ length: 8 }, (_, index) =>
+      `- <!-- 这是一个链接，标题为：第${index}篇 --> [第${index}篇](https://example.org/${index})`)
+    const body = ['目录', '', ...rows, '', `<!-- 这是一个链接，标题为：${url} --> ${url}`].join(String.fromCharCode(10))
+    const entry = makeEntry('docs/links.md', body, 'abc')
+    expect(entry.summary).toContain('<!-- 这是一个链接，标题为：')
+    expect(entry.searchText).toContain(`<!-- 这是一个链接，标题为：${url} --> ${url}`)
+    expect(entry.preview).toContain('目录 第0篇 第1篇')
+    expect(entry.preview).not.toContain('<!--')
+    expect(entry.preview).toContain(url)
+    expect(Array.from(entry.preview ?? '').length).toBeLessThanOrEqual(120)
+    expect(serialize(entry, body)).not.toContain('preview:')
+  })
+
+  it('does not clean code, mismatched links, or explicit summaries for card previews', () => {
+    const body = ['`<!-- 这是一个链接，标题为：示例 --> 示例`', '',
+      '<!-- 这是一个链接，标题为：错误 --> [正确](https://example.org)'].join(String.fromCharCode(10))
+    const entry = makeEntry('docs/code.md', body, 'abc')
+    expect(entry.preview ?? entry.summary).toContain('<!-- 这是一个链接，标题为：示例 --> 示例')
+    expect(entry.preview ?? entry.summary).toContain('<!-- 这是一个链接，标题为：错误 --> 正确')
+    const explicit = makeEntry('docs/code.md', serialize(meta, body), 'abc')
+    expect(explicit.summary).toBe(meta.summary)
+    expect(explicit.preview).toBeUndefined()
+    const truncated = ('摘要 '.repeat(36) + '<!-- 这是一个链接，标题为：').slice(0, 120)
+    expect(cleanLegacyPreview(truncated, true)).toBe('摘要 '.repeat(36).trimEnd() + '…')
+    expect(cleanLegacyPreview('前缀 <!-- 这是一个链接，标题为：《教程》 --> 《教程》 --> 《教程》')).toBe('前缀 《教程》')
+    expect(cleanLegacyPreview('前缀 <!-- 这是一个链接，标题为：《甲》 --> 《乙》')).toContain('这是一个链接，标题为')
   })
 
   it('normalizes and deduplicates inline and reference images in order', () => {

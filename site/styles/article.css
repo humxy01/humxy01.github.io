@@ -23,7 +23,7 @@
 .prose a[href]:hover { color: var(--orange); }
 .prose a.heading-anchor { padding: .25em .45em; text-decoration: none; font: .8em var(--mono); opacity: .5; }
 .prose .heading-anchor::before { content: '#'; }
-.prose :is(h2,h3):hover .heading-anchor, .prose .heading-anchor:focus-visible { opacity: 1; }
+.prose :is(h1,h2,h3):hover .heading-anchor, .prose .heading-anchor:focus-visible { opacity: 1; }
 .prose hr { margin: 2em 0; border: 0; border-top: 1px solid var(--line); }
 .prose blockquote {
   margin: 1.3em 0;
