@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Images, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
+import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Images, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
 import { authorEntry,config, github, profile, url } from '../config'
 import { button,date,el,icon,input,link,message,picture,tool, type Page } from '../components/ui'
 import { api } from '../services/auth'
@@ -62,17 +62,21 @@ function empty() {
 function archivePanel(years:ArchiveYear[],group?:ArchiveYear,selectedMonth?:number) {
   const panel=el('section','sheet archive-panel')
   panel.setAttribute('aria-label','文档归档')
-  const heading=el('div','archive-heading',el('h2','','月度文档'))
   if(!group) {
-    panel.append(heading,el('p','muted','还没有已发布文档。'))
+    if(!years.length) panel.append(el('p','muted','还没有已发布文档。'))
+    else {
+      const list=el('div','archive-years')
+      for(const year of years) {
+        const row=link('',`#/?year=${year.year}`,'archive-year')
+        row.setAttribute('aria-label',`查看 ${year.year} 年各月文档，共 ${year.count} 篇`)
+        row.append(el('span','',`${year.year} 年`),el('small','',`${year.count} 篇`))
+        list.append(row)
+      }
+      panel.append(list)
+    }
     return panel
   }
-  const picker=el('select','archive-year-select')
-  picker.setAttribute('aria-label','选择归档年份')
-  for(const year of years) picker.add(new Option(`${year.year} 年`,year.year))
-  picker.value=group.year
-  picker.onchange=()=>{location.hash=`#/?year=${picker.value}`}
-  heading.append(picker)
+  panel.append(el('div','archive-heading',link('返回年份','#/','ink archive-back',ArrowLeft),el('span','archive-current-year',`${group.year} 年`)))
   const months=el('div','archive-months')
   group.months.forEach((count,index)=>{
     const number=String(index+1).padStart(2,'0')
@@ -82,12 +86,12 @@ function archivePanel(years:ArchiveYear[],group?:ArchiveYear,selectedMonth?:numb
     month.append(el('span','',`${number} 月`),el('small','',`${count} 篇`))
     months.append(month)
   })
-  panel.append(heading,months)
+  panel.append(months)
   return panel
 }
 export function home(params=new URLSearchParams()):Page {
   const all=articles(), images=imageResolver(), years=archiveYears(all)
-  const group=years.find(year=>year.year===params.get('year'))||years[0]
+  const group=years.find(year=>year.year===params.get('year'))
   const requestedMonth=params.get('month')||''
   const period=group?.year===params.get('year') && /^(0[1-9]|1[0-2])$/.test(requestedMonth)
     ? {year:group.year,month:Number(requestedMonth)} : null
@@ -105,6 +109,10 @@ export function home(params=new URLSearchParams()):Page {
     name.tabIndex=-1
     name.focus({preventScroll:true})
     if(matchMedia('(max-width:899px)').matches) name.scrollIntoView({block:'start'})
+  })
+  else if(group) requestAnimationFrame(()=>{
+    const back=node.querySelector<HTMLAnchorElement>('.archive-back')
+    if(back?.isConnected) back.focus({preventScroll:true})
   })
   return {node,dispose:images.release}
 }
