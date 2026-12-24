@@ -5,6 +5,7 @@ import { renderMarkdown } from '../site/services/markdown'
 const image = vi.fn((path: string) => `/media/${path}`)
 const notify = vi.fn()
 const note = (body: string) => renderMarkdown(body, 'note', image, notify)
+const markdownLines = (...lines: string[]) => lines.join(String.fromCharCode(10))
 
 afterEach(() => {
   document.body.replaceChildren()
@@ -15,16 +16,12 @@ afterEach(() => {
 })
 
 it('keeps raw markup and code inert and only resolves valid repository images', () => {
-  const root = note(`
-<script>bad()</script><img onerror="bad()" src="x">
-
-[bad](javascript:bad) ![external](https://example.org/tracker.png)
-
-![invalid](../assets/2024/post/../file.png) ![ok](../assets/2024/post/file.png)
-
-\`\`\`js
-const text = '<img src=x onerror=bad()>'
-\`\`\``)
+  const root = note(markdownLines(
+    '', '<script>bad()</script><img onerror="bad()" src="x">', '',
+    '[bad](javascript:bad) ![external](https://example.org/tracker.png)', '',
+    '![invalid](../assets/2024/post/../file.png) ![ok](../assets/2024/post/file.png)', '',
+    '```js', "const text = '<img src=x onerror=bad()>'", '```'
+  ))
   expect(root.matches('.prose')).toBe(true)
   expect(root.querySelector('script, [onerror], a[href^="javascript:"]')).toBeNull()
   expect(root.querySelectorAll('img')).toHaveLength(1)
@@ -73,9 +70,10 @@ it('shows legacy comment-and-arrow link lists as one readable link without chang
 
 it('shortens only long automatic URLs and preserves explicit labels and code', () => {
   const url = 'https://example.org/a/very/long/link/to/the-original-page/with-a-detailed-title?chapter=first'
-  const root = note(`- ${url}\n- [有标题](${url})
-- \`${url}\`\n\n\`\`\`text\n${url}
-\`\`\``)
+  const root = note(markdownLines(
+    `- ${url}`, `- [有标题](${url})`, '- `' + url + '`',
+    '', '```text', url, '```'
+  ))
   const [bare, named, code] = [...root.querySelectorAll('li')]
   const link = bare.querySelector('a')!
   expect(link.textContent).toMatch(/^example\.org\/a\/very\/long\/link/)
@@ -90,11 +88,13 @@ it('shortens only long automatic URLs and preserves explicit labels and code', (
 })
 
 it('leaves unrelated, unsafe and inconsistent legacy-like text unchanged', () => {
-  const root = note(`- <!-- 普通注释 --> [仍可阅读](https://example.org)
-- <!-- 这是一个链接，标题为：《甲》 --> 《甲》 --> [《甲》](https://example.org/one) [另一个](https://example.org/two)
-- <!-- 这是一个链接，标题为：https://example.org/one --> https://example.org/one --> https://example.org/two
-- \`<!-- 这是一个链接，标题为：《代码》 -->\` 《代码》 --> [《代码》](https://example.org/code)
-- <!-- 这是一个链接，标题为：《危险》 --> 《危险》 --> [《危险》](javascript:alert(1))`)
+  const root = note(markdownLines(
+    '- <!-- 普通注释 --> [仍可阅读](https://example.org)',
+    '- <!-- 这是一个链接，标题为：《甲》 --> 《甲》 --> [《甲》](https://example.org/one) [另一个](https://example.org/two)',
+    '- <!-- 这是一个链接，标题为：https://example.org/one --> https://example.org/one --> https://example.org/two',
+    '- `<!-- 这是一个链接，标题为：《代码》 -->` 《代码》 --> [《代码》](https://example.org/code)',
+    '- <!-- 这是一个链接，标题为：《危险》 --> 《危险》 --> [《危险》](javascript:alert(1))'
+  ))
   const rows = [...root.querySelectorAll('li')]
   expect(rows[0].textContent).toContain('普通注释')
   expect(rows[1].textContent).toContain('这是一个链接，标题为')
@@ -108,12 +108,7 @@ it('leaves unrelated, unsafe and inconsistent legacy-like text unchanged', () =>
 })
 
 it('preserves formatted tasks and wraps tables for horizontal scrolling', () => {
-  const root = note('- [x] **done**
-- [ ] next
-
-|A|B|
-|---|---|
-|one|two|')
+  const root = note(markdownLines('- [x] **done**', '- [ ] next', '', '|A|B|', '|---|---|', '|one|two|'))
   const boxes = [...root.querySelectorAll('input')]
   expect(boxes.map(b => [b.checked, b.disabled])).toEqual([[true, true], [false, true]])
   expect(root.querySelector('li strong')?.textContent).toBe('done')
@@ -126,8 +121,7 @@ it.each([
   ['json', '{"n":1}'], ['sql', 'SELECT 1'], ['conf', 'listen 80;'],
   ['nginx', 'server { listen 80; }'], ['logs', '2026-01-01 ERROR test'],
 ])('highlights %s without changing the code', (language, source) => {
-  const code = note(`\`\`\`${language}\n${source}
-\`\`\``).querySelector('pre code')!
+  const code = note(markdownLines('```' + language, source, '```')).querySelector('pre code')!
   expect(code.querySelector('span')).not.toBeNull()
   expect(code.textContent).toBe(source)
 })
@@ -136,20 +130,13 @@ it('numbers shell sessions, copies prompts without output, and resets feedback',
   vi.useFakeTimers()
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.spyOn(window, 'navigator', 'get').mockReturnValue({ clipboard: { writeText } } as unknown as Navigator)
-  const root = note('```shell
-$ echo one
-one
-# echo two
-```')
-  expect(root.querySelector('.terminal .line-numbers')?.textContent).toBe('1
-2
-3')
+  const root = note(markdownLines('```shell', '$ echo one', 'one', '# echo two', '```'))
+  expect(root.querySelector('.terminal .line-numbers')?.textContent).toBe(markdownLines('1', '2', '3'))
   expect(root.querySelectorAll('.hljs-meta')).toHaveLength(2)
   const copy = root.querySelector<HTMLButtonElement>('.code-bar button:last-child')!
   copy.click()
   await Promise.resolve()
-  expect(writeText).toHaveBeenCalledWith('echo one
-echo two')
+  expect(writeText).toHaveBeenCalledWith(markdownLines('echo one', 'echo two'))
   expect(notify).toHaveBeenCalledWith('已复制')
   expect(copy.textContent).toBe('已复制')
   vi.advanceTimersByTime(1600)
@@ -158,10 +145,7 @@ echo two')
 })
 
 it('distinguishes exception stacks and toggles line numbers', () => {
-  const root = note('```traceback
-Traceback (most recent call last):
-ValueError: empty
-```')
+  const root = note(markdownLines('```traceback', 'Traceback (most recent call last):', 'ValueError: empty', '```'))
   const toggle = root.querySelector<HTMLButtonElement>('.stack button[aria-pressed]')!
   const numbers = root.querySelector<HTMLElement>('.line-numbers')!
   toggle.click()
@@ -171,11 +155,8 @@ ValueError: empty
 })
 
 it('folds long unknown languages without losing content', () => {
-  const source = Array.from({ length: 32 }, (_, n) => `<line ${n}>`).join('
-')
-  const root = note(`\`\`\`unknown
-${source}
-\`\`\``)
+  const source = markdownLines(...Array.from({ length: 32 }, (_, n) => `<line ${n}>`))
+  const root = note(markdownLines('```unknown', source, '```'))
   const toggle = root.querySelector<HTMLButtonElement>('button[aria-expanded]')!
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
   toggle.click()
@@ -191,13 +172,10 @@ it('shows walkthrough steps, captions and a keyboard and swipe navigable gallery
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event('close')) },
   })
-  const root = renderMarkdown('## 开始
-
-![第一张](../assets/2025/demo/a.png "图一")
-
-## 完成
-
-![第二张](../assets/2025/demo/b.png)', 'walkthrough', image, notify)
+  const root = renderMarkdown(markdownLines(
+    '## 开始', '', '![第一张](../assets/2025/demo/a.png "图一")',
+    '', '## 完成', '', '![第二张](../assets/2025/demo/b.png)'
+  ), 'walkthrough', image, notify)
   document.body.append(root)
   expect(root.querySelector('h2')?.dataset.step).toBe('01')
   expect([...root.querySelectorAll('figcaption')].map(c => c.textContent)).toEqual(['图一', '第二张'])
