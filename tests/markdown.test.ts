@@ -85,6 +85,25 @@ it('collapses outline entries with a comment followed directly by one link', () 
   expect(mismatched.textContent).toContain('这是一个链接，标题为')
 })
 
+it('collapses standalone comment-and-link paragraphs without altering other paragraphs or code', () => {
+  const url = 'https://developer.aliyun.com/mirror/centos'
+  const root = note(markdownLines(
+    '## Centos7 更换yum源', '',
+    `<!-- 这是一个链接，标题为：${url} --> ${url}`, '',
+    '<!-- 这是一个链接，标题为：《安装指南》 --> [《安装指南》](https://example.org/guide)', '',
+    `<!-- 这是一个链接，标题为：${url} --> https://example.org/other`, '',
+    '```text', `<!-- 这是一个链接，标题为：${url} --> ${url}`, '```'
+  ))
+  const [bare, named, mismatched] = [...root.querySelectorAll('p')]
+  expect(bare.textContent).toBe('developer.aliyun.com/mirror/centos')
+  expect(bare.querySelectorAll('a')).toHaveLength(1)
+  expect(bare.querySelector('a')?.getAttribute('href')).toBe(url)
+  expect(named.textContent).toBe('《安装指南》')
+  expect(named.querySelector('a')?.getAttribute('href')).toBe('https://example.org/guide')
+  expect(mismatched.textContent).toContain('这是一个链接，标题为')
+  expect(root.querySelector('code')?.textContent).toContain('<!-- 这是一个链接，标题为')
+})
+
 it('shortens only long automatic URLs and preserves explicit labels and code', () => {
   const url = 'https://example.org/a/very/long/link/to/the-original-page/with-a-detailed-title?chapter=first'
   const root = note(markdownLines(

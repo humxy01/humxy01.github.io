@@ -171,8 +171,8 @@ function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
 }
 
 function tidyLinks(root: HTMLElement) {
-  for (const li of root.querySelectorAll('li')) {
-    const line = li.children.length === 1 && li.firstElementChild?.tagName === 'P' ? li.firstElementChild : li
+  for (const line of root.querySelectorAll('li,p')) {
+    if (line.tagName === 'LI' && line.querySelector(':scope > p')) continue
     if ([...line.children].some(child => child.tagName !== 'A')) continue
     const match = /^(.*?)<!--\s*这是一个链接，标题为：\s*(.*?)\s*-->\s*(.*?)\s*$/s.exec(line.textContent ?? '')
     if (!match) continue
