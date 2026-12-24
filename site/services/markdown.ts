@@ -11,7 +11,7 @@ import yaml from 'highlight.js/lib/languages/yaml'
 import json from 'highlight.js/lib/languages/json'
 import sql from 'highlight.js/lib/languages/sql'
 import nginx from 'highlight.js/lib/languages/nginx'
-import { assetPath } from '../shared/documents'
+import { assetPath, headingFontRanges } from '../shared/documents'
 import type { Kind } from '../types'
 
 for (const [name, grammar] of Object.entries({ bash, shell, python, go, javascript, typescript, yaml, json, sql, nginx })) {
@@ -126,24 +126,84 @@ function sectionId(text: string) {
   return text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '').replace(/\s+/g, '-') || 'section'
 }
 
+function cleanHeadingNodes(heading: HTMLElement) {
+  const walker = document.createTreeWalker(heading, NodeFilter.SHOW_TEXT)
+  let nodes: Text[] = []
+  function flush() {
+    const ranges = headingFontRanges(nodes.map(node => node.data).join(''))
+    let offset = 0
+    for (const node of nodes) {
+      const original = node.data
+      const end = offset + original.length
+      let text = ''
+      let from = offset
+      for (const [start, stop] of ranges) {
+        if (stop <= offset || start >= end) continue
+        text += original.slice(from - offset, Math.max(from, start) - offset)
+        from = Math.min(end, stop)
+      }
+      node.data = text + original.slice(from - offset)
+      offset = end
+    }
+    nodes = []
+  }
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node.parentElement?.closest('code')) flush()
+    else nodes.push(node)
+  }
+  flush()
+}
+
 function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
   const route = location.hash.split('?')[0]
   const section = (id: string) => route.startsWith('#/') ? `${route}?section=${encodeURIComponent(id)}` : `#${encodeURIComponent(id)}`
+  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
+  for (const heading of headings) cleanHeadingNodes(heading)
+  const labels = new Map(headings.map(heading => [heading, heading.textContent ?? '']))
   const ids = new Set<string>()
-  let step = 0
-  for (const heading of root.querySelectorAll<HTMLElement>('h1,h2,h3')) {
-    const base = sectionId(heading.textContent ?? '')
+  function assignId(heading: HTMLElement) {
+    const base = sectionId(labels.get(heading) ?? '')
     let id = base
     for (let n = 2; ids.has(id); n++) id = `${base}-${n}`
     ids.add(id)
     heading.id = id
-    if (root.classList.contains('walkthrough') && heading.tagName === 'H2') {
+  }
+  for (const heading of headings.filter(heading => /^[Hh][123]$/.test(heading.tagName))) assignId(heading)
+  for (const heading of headings.filter(heading => /^[Hh][456]$/.test(heading.tagName))) assignId(heading)
+
+  let roots = 0
+  let step = 0
+  const outline: { level: number; number: string; children: number }[] = []
+  for (const heading of headings) {
+    const label = labels.get(heading) ?? ''
+    const level = Number(heading.tagName.slice(1))
+    while (outline.length && outline[outline.length - 1].level >= level) outline.pop()
+    const parent = outline.at(-1)
+    const next = parent ? ++parent.children : ++roots
+    const number = parent ? `${parent.number}.${next}` : String(next)
+    const depth = outline.length + 1
+    outline.push({ level, number, children: 0 })
+    const authored = /^(\d+(?:\.\d+)+\.?|\d+\.)[ \t]+(?=\S)/.exec(label)
+    const manual = authored && authored[1].split('.').filter(Boolean).length === depth ? authored : null
+    const prefix = manual ? manual[1] : parent ? number : `${number}.`
+    heading.dataset.outlineNumber = prefix
+    heading.dataset.outlineDepth = String(depth)
+    heading.dataset.outlineLabel = manual ? label.slice(manual[0].length) : label
+    if (manual) {
+      const first = heading.firstChild
+      if (first instanceof Text && first.data.startsWith(manual[0])) {
+        first.deleteData(0, manual[0].length)
+        heading.prepend(element('span', 'heading-number', manual[0]))
+      }
+    } else heading.prepend(element('span', 'heading-number', `${prefix} `))
+    if (root.classList.contains('walkthrough') && level === 2) {
       heading.dataset.step = String(++step).padStart(2, '0')
     }
     // The visible # is generated in CSS so TOC labels stay clean.
     const anchor = element('a', 'heading-anchor')
-    anchor.setAttribute('aria-label', `链接到${heading.textContent}`)
-    anchor.href = section(id)
+    anchor.setAttribute('aria-label', `链接到${label}`)
+    anchor.href = section(heading.id)
     heading.append(anchor)
   }
   for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href]:not(.heading-anchor)')) {

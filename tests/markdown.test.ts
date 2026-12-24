@@ -38,9 +38,10 @@ it('routes section and document links with stable unique TOC ids and clean label
 ### !!!
 
 [here](#hello-world) [next](./next.md#详情) [other](other.md) [web](https://example.org)`)
-  const headings = [...root.querySelectorAll('h2,h3')]
+  const headings = [...root.querySelectorAll<HTMLElement>('h2,h3')]
   expect(headings.map(h => h.id)).toEqual(['hello-world', 'hello-world-2', '详情', 'section'])
-  expect(headings[0].textContent).toBe('Hello World!')
+  expect(headings.map(h => h.dataset.outlineNumber)).toEqual(['1.', '1.1', '2.', '2.1'])
+  expect(headings[0].textContent).toBe('1. Hello World!')
   expect(headings[1].querySelector('a')?.hash).toBe('#/docs/here?section=hello-world-2')
   const links = [...root.querySelectorAll<HTMLAnchorElement>('p a')]
   expect(links[0].hash).toBe('#/docs/here?section=hello-world')
@@ -54,9 +55,63 @@ it('anchors first-level body headings alongside second- and third-level headings
   const root = note(markdownLines('# Centos7 更换yum源', '## Centos7 更换yum源', '### 详情'))
   const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3')]
   expect(headings.map(heading => heading.id)).toEqual(['centos7-更换yum源', 'centos7-更换yum源-2', '详情'])
-  expect(headings[0].textContent).toBe('Centos7 更换yum源')
+  expect(headings[0].textContent).toBe('1. Centos7 更换yum源')
+  expect(headings.map(heading => heading.dataset.outlineNumber)).toEqual(['1.', '1.1', '1.1.1'])
   expect(decodeURIComponent(headings[0].querySelector('a')?.hash ?? '')).toBe('#/docs/here?section=centos7-更换yum源')
   expect(headings[0].querySelector('a')?.getAttribute('aria-label')).toBe('链接到Centos7 更换yum源')
+})
+
+it('cleans paired presentational font text in headings without enabling HTML or changing inline formatting', () => {
+  const font = '<font style="color:rgb(24, 24, 24);">'
+  const body = markdownLines(
+    `# ${font}Cannot **allocate** memory</font>`,
+    '', `非标题 ${font}保留</font>`,
+    '', `## \`${font}行内代码</font>\` 和 ${font}普通标题</font>`,
+    '', '```text', `${font}代码块</font>`, '```',
+    '', '### <font onclick="bad()">未知属性</font>',
+    '', '#### <font style="color:red;">未闭合'
+  )
+  const root = note(body)
+  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4')]
+  expect(headings[0].textContent).toBe('1. Cannot allocate memory')
+  expect(headings[0].id).toBe('cannot-allocate-memory')
+  expect(headings[0].querySelector('strong')?.textContent).toBe('allocate')
+  expect(headings[0].querySelector('a.heading-anchor')?.getAttribute('aria-label')).toBe('链接到Cannot allocate memory')
+  expect(headings[1].textContent).toContain(`${font}行内代码</font>`)
+  expect(headings[1].textContent).toContain('普通标题')
+  expect(headings[1].id).toContain('行内代码')
+  expect(headings[2].textContent).toContain('<font onclick="bad()">未知属性</font>')
+  expect(headings[3].textContent).toContain('<font style="color:red;">未闭合')
+  expect(root.querySelector('p')?.textContent).toContain(`${font}保留</font>`)
+  expect(root.querySelector('pre code')?.textContent).toContain(`${font}代码块</font>`)
+  expect(root.querySelector('font,[onclick]')).toBeNull()
+})
+
+it('numbers six heading levels, skipped levels, and authored outline prefixes without changing anchors', () => {
+  history.replaceState(null, '', '#/docs/outline')
+  const root = note(markdownLines(
+    '## 开始', '#### 跳级', '### 同级下节', '###### 更深一节',
+    '# 根节点', '## 1.1 手写二级', '### 1.1.1 手写三级',
+    '#### 四级', '##### 五级', '###### 六级', '## 下一个二级',
+    '# 1.23 Release Notes'
+  ))
+  const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
+  expect(headings.map(h => h.dataset.outlineNumber)).toEqual([
+    '1.', '1.1', '1.2', '1.2.1', '2.', '1.1', '1.1.1', '2.1.1.1', '2.1.1.1.1', '2.1.1.1.1.1', '2.2', '3.'
+  ])
+  expect(headings.map(h => h.dataset.outlineDepth)).toEqual(['1','2','2','3','1','2','3','4','5','6','2','1'])
+  expect(headings[5].textContent).toBe('1.1 手写二级')
+  expect(headings[6].textContent).toBe('1.1.1 手写三级')
+  expect(headings[5].id).toBe('11-手写二级')
+  expect(headings.at(-1)?.textContent).toBe('3. 1.23 Release Notes')
+  expect(note('# 1 Plain Number').querySelector('h1')?.textContent).toBe('1. 1 Plain Number')
+  expect(headings[9].querySelector<HTMLAnchorElement>('a.heading-anchor')?.hash).toContain('section=')
+})
+
+it('reserves old h1–h3 duplicate IDs before assigning IDs to new h4–h6 headings', () => {
+  const headings = [...note(markdownLines('#### 同名', '## 同名', '###### 同名', '### 同名')).querySelectorAll<HTMLElement>('h2,h3,h4,h6')]
+  expect(headings.map(h => h.id)).toEqual(['同名-3','同名','同名-4','同名-2'])
+  expect(headings.map(h => h.dataset.outlineNumber)).toEqual(['1.','2.','2.1','2.2'])
 })
 
 it('shows legacy comment-and-arrow link lists as one readable link without changing destinations', () => {
@@ -235,6 +290,7 @@ it('shows walkthrough steps, captions and a keyboard and swipe navigable gallery
   ), 'walkthrough', image, notify)
   document.body.append(root)
   expect(root.querySelector('h2')?.dataset.step).toBe('01')
+  expect([...root.querySelectorAll('h2 .heading-number')].map(number => number.textContent)).toEqual(['1. ', '2. '])
   expect([...root.querySelectorAll('figcaption')].map(c => c.textContent)).toEqual(['图一', '第二张'])
   root.querySelector<HTMLButtonElement>('figure button')!.click()
   const dialog = root.querySelector('dialog')!

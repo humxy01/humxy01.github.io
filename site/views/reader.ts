@@ -54,11 +54,13 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
     },'ink',MoveHorizontal)
     const label=el('span','',node.classList.contains('wide')?'标准宽度':'加宽');width.append(label);actions.append(width)
   }
-  const headings=[...prose.querySelectorAll<HTMLElement>('h1,h2,h3')]
+  const headings=[...prose.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
   const toc=el('aside','toc',el('h3','','这篇写了什么'))
   const links=headings.map((h,i)=>{
     h.id ||= `part-${i+1}`
-    const a=link(h.textContent||'',`${location.hash.split('?')[0]}?section=${encodeURIComponent(h.id)}`,h.tagName==='H3'?'sub':'')
+    const a=link('',`${location.hash.split('?')[0]}?section=${encodeURIComponent(h.id)}`,'toc-link')
+    a.style.paddingInlineStart=`${Math.min((Number(h.dataset.outlineDepth||1)-1)*8,32)}px`
+    a.append(el('span','toc-number',`${h.dataset.outlineNumber||''} `),el('span','toc-label',h.dataset.outlineLabel||h.textContent||''))
     a.onclick=e=>{e.preventDefault(); history.replaceState(null,'',a.href); h.scrollIntoView(); toc.classList.remove('open')}
     return a
   })

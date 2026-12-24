@@ -16,6 +16,10 @@
 .prose h1 { font-size: 1.9em; }
 .prose h2 { font-size: 1.48em; }
 .prose h3 { font-size: 1.2em; }
+.prose h4 { font-size: 1.1em; }
+.prose h5 { font-size: 1.04em; }
+.prose h6 { font-size: 1em; }
+.prose .heading-number { font-variant-numeric: tabular-nums; }
 .prose > :first-child { margin-top: 0; }
 .prose > :last-child:not(.article-lightbox) { margin-bottom: 0; }
 .prose p { margin: 1em 0; }
@@ -23,7 +27,7 @@
 .prose a[href]:hover { color: var(--orange); }
 .prose a.heading-anchor { padding: .25em .45em; text-decoration: none; font: .8em var(--mono); opacity: .5; }
 .prose .heading-anchor::before { content: '#'; }
-.prose :is(h1,h2,h3):hover .heading-anchor, .prose .heading-anchor:focus-visible { opacity: 1; }
+.prose :is(h1,h2,h3,h4,h5,h6):hover .heading-anchor, .prose .heading-anchor:focus-visible { opacity: 1; }
 .prose hr { margin: 2em 0; border: 0; border-top: 1px solid var(--line); }
 .prose blockquote {
   margin: 1.3em 0;
@@ -124,8 +128,7 @@ html[data-theme=dark] .prose .code-block { outline: 1px solid var(--line); }
 .prose figure { margin: 1.6em 0; text-align: center; }
 .prose figcaption { margin-top: .6em; color: var(--muted); font-size: .88em; line-height: 1.5; }
 .prose.walkthrough figure img { box-sizing: border-box; border: 1px solid var(--line); }
-.prose.walkthrough h2[data-step]::before {
-  content: attr(data-step);
+.prose.walkthrough h2[data-step] .heading-number {
   display: inline-block;
   margin-right: .8em;
   padding: .35em .5em;

@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { assetPath, cleanLegacyPreview, imagePaths, makeEntry, parse, serialize } from '../site/shared/documents'
+import { assetPath, cleanHeadingFont, cleanLegacyPreview, imagePaths, makeEntry, parse, serialize } from '../site/shared/documents'
 import type { Meta, Snapshot } from '../site/types'
 
 const meta: Meta = {
@@ -73,6 +73,27 @@ describe('documents', () => {
     expect(cleanLegacyPreview(truncated, true)).toBe('摘要 '.repeat(36).trimEnd() + '…')
     expect(cleanLegacyPreview('前缀 <!-- 这是一个链接，标题为：《教程》 --> 《教程》 --> 《教程》')).toBe('前缀 《教程》')
     expect(cleanLegacyPreview('前缀 <!-- 这是一个链接，标题为：《甲》 --> 《乙》')).toContain('这是一个链接，标题为')
+  })
+
+  it('cleans only paired presentational font wrappers in derived titles, not code or source text', () => {
+    const font = '<font style="color:rgb(24, 24, 24);">'
+    const body = [`# ${font}Cannot allocate memory</font>`, '',
+      `正文 ${font}保留</font>`, '', `## \`${font}代码标题</font>\``,
+      '', '```text', `${font}代码块</font>`, '```'].join(String.fromCharCode(10))
+    const entry = makeEntry('docs/font.md', body, 'abc')
+    expect(entry.title).toBe('Cannot allocate memory')
+    expect(entry.summary).toContain(`${font}保留</font>`)
+    expect(entry.searchText).toContain(`${font}Cannot allocate memory</font>`)
+    expect(entry.searchText).toContain(`${font}代码块</font>`)
+    expect(parse(body).body).toBe(body)
+    expect(makeEntry('docs/code.md', `# \`${font}字面内容</font>\``, 'abc').title).toBe(`${font}字面内容</font>`)
+    expect(makeEntry('docs/mixed.md', `# ${font}可读</font> 与 \`${font}代码</font>\``, 'abc').title)
+      .toBe(`可读 与 ${font}代码</font>`)
+    expect(makeEntry('docs/explicit.md', serialize({ ...meta, title: `${font}手写标题</font>` }, body), 'abc').title)
+      .toBe(`${font}手写标题</font>`)
+    expect(cleanHeadingFont('<font onclick="bad()">文字</font>')).toBe('<font onclick="bad()">文字</font>')
+    expect(cleanHeadingFont('<font style="color:red;">未闭合')).toBe('<font style="color:red;">未闭合')
+    expect(cleanHeadingFont('<font style="color:red;">普通</font>')).toBe('普通')
   })
 
   it('normalizes and deduplicates inline and reference images in order', () => {

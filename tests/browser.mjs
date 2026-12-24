@@ -293,6 +293,10 @@ try {
   await page.locator('.option').first().click();await page.waitForSelector('.editor')
   assert.equal(await page.getByRole('button',{name:'放弃本次修改'}).count(),0,'New drafts must not offer published-edit discard')
   await page.locator('.title').fill('终端笔记')
+  await page.locator('.work textarea').fill('# <font style="color:rgb(24, 24, 24);">预览标题</font>\n\n## 预览章节')
+  await page.locator('.preview .prose h1 .heading-number').waitFor()
+  assert.equal(await page.locator('.preview .prose h1').innerText(),'1. 预览标题')
+  assert.equal(await page.locator('.preview .prose h2').innerText(),'1.1 预览章节')
   await page.locator('.work textarea').fill('命令说明\n\n```bash\n$ git status --short\n```')
   await page.waitForSelector('.terminal');await page.reload();await page.waitForSelector('.terminal')
   assert.equal(await page.locator('.title').inputValue(),'终端笔记')
@@ -597,12 +601,16 @@ try {
     category:'',created,updated,deleted:false,searchText:slug,language:'',cover:'',imageCount:0,wordCount:1
   })
   const sourceUrl='https://developer.aliyun.com/mirror/centos'
+  const longTitle='终点'+'详细说明'.repeat(18)
   const legacySummary='目录 <!-- 这是一个链接，标题为：《容器学习》 --> 《容器学习》'
   const legacyEntry={...fixture('legacy-preview','2026-06-01'),title:'链接目录',summary:legacySummary,
     preview:'目录 《容器学习》',searchText:legacySummary}
   pagesDocs.set(legacyEntry.path,[
     '# Centos7 更换yum源','',`<!-- 这是一个链接，标题为：${sourceUrl} --> ${sourceUrl}`,'',
-    '## 下一步','正文'
+    '## 下一步','正文','### 细节',
+    '#### <font style="color:rgb(24, 24, 24);">Cannot allocate memory</font>',
+    '##### 更多',`###### ${longTitle}`,
+    ...Array.from({length:8},()=>['','正文尾段 '+'内容'.repeat(100)]).flat()
   ].join(String.fromCharCode(10)))
   index.documents=[legacyEntry]
   await page.setViewportSize({width:1280,height:850})
@@ -610,13 +618,33 @@ try {
   assert.equal(await page.locator('.feed .card p').innerText(),'目录 《容器学习》')
   await readGo('#/docs/legacy-preview?section=centos7-更换yum源');await page.locator('.reader .toc').waitFor()
   assert.equal(await page.locator('.reading > h1').innerText(),'链接目录')
-  assert.deepEqual(await page.locator('.toc a').allTextContents(),['Centos7 更换yum源','下一步'])
+  assert.deepEqual(await page.locator('.toc a').allTextContents(),[
+    '1. Centos7 更换yum源','1.1 下一步','1.1.1 细节',
+    '1.1.1.1 Cannot allocate memory','1.1.1.1.1 更多',`1.1.1.1.1.1 ${longTitle}`
+  ])
+  assert.equal(await page.locator('.reader .prose h4').innerText(),'1.1.1.1 Cannot allocate memory')
+  assert.equal(await page.locator('.reader .prose h4').getAttribute('id'),'cannot-allocate-memory')
+  assert.equal(await page.locator('.toc a').nth(3).getAttribute('href'),'#/docs/legacy-preview?section=cannot-allocate-memory')
   assert.equal(await page.locator('.reader .prose h1').getAttribute('id'),'centos7-更换yum源')
   assert.equal(decodeURIComponent(await page.locator('.reader .prose h1 a.heading-anchor').getAttribute('href')),
     '#/docs/legacy-preview?section=centos7-更换yum源')
   assert.equal(await page.locator('.reader .prose p a').innerText(),sourceUrl)
   await page.locator('.toc a').first().click()
   assert.equal(decodeURIComponent(new URL(page.url()).hash),'#/docs/legacy-preview?section=centos7-更换yum源')
+  await readGo('#/docs/legacy-preview?section=cannot-allocate-memory')
+  await page.locator('.reader .prose h4').waitFor()
+  await page.waitForFunction(()=>Math.abs(document.querySelector('.reader .prose h4').getBoundingClientRect().top)<180)
+  assert.ok(await page.locator('.toc a').nth(3).evaluate(a=>a.classList.contains('active')))
+  for(const width of [320,390,899,900,1280]) {
+    await page.setViewportSize({width,height:850});await fit()
+    if(width<=899) {
+      await page.locator('.toc-trigger').click()
+      assert.ok(await page.locator('.toc').isVisible())
+      await fit()
+      await page.locator('.toc a').nth(3).click()
+      assert.equal(await page.locator('.toc.open').count(),0)
+    } else assert.ok(await page.locator('.toc').isVisible())
+  }
   index.documents=[{...legacyEntry,preview:undefined}]
   await readGo('#/');await page.reload();await page.locator('.feed .card').waitFor()
   assert.equal(await page.locator('.feed .card p').innerText(),'目录 《容器学习》','Old indexes must display safely')

@@ -48,6 +48,35 @@ export function assetPath(src: string): string {
     ? src.slice(3) : ''
 }
 
+const fontTag = /<\/?font\b[^<>]*>/gi
+const presentationalFont = /^<font(?:\s+style\s*=\s*(?:"\s*color\s*:\s*[^"<>;]+\s*;?\s*"|'\s*color\s*:\s*[^'<>;]+\s*;?\s*'))?\s*>$/i
+
+export function headingFontRanges(text: string): [number, number][] {
+  const openings: { start: number; end: number; allowed: boolean }[] = []
+  const ranges: [number, number][] = []
+  for (const match of text.matchAll(fontTag)) {
+    const tag = match[0]
+    if (/^<\/font\s*>$/i.test(tag)) {
+      const opening = openings.pop()
+      if (opening?.allowed) ranges.push([opening.start, opening.end], [match.index, match.index + tag.length])
+    } else {
+      openings.push({ start: match.index, end: match.index + tag.length, allowed: presentationalFont.test(tag) })
+    }
+  }
+  return ranges.sort((a, b) => a[0] - b[0])
+}
+
+export function cleanHeadingFont(text: string): string {
+  const ranges = headingFontRanges(text)
+  let cleaned = ''
+  let end = 0
+  for (const [start, stop] of ranges) {
+    cleaned += text.slice(end, start)
+    end = stop
+  }
+  return cleaned + text.slice(end)
+}
+
 export function cleanLegacyPreview(text: string, clipped = false): string {
   const withArrow = /<!--\s*这是一个链接，标题为：\s*([^\s<>][^<>]*?)\s*-->\s*\1\s*(?:-->|→)\s*\1(?=\s|$|<)/gu
   const direct = /<!--\s*这是一个链接，标题为：\s*([^\s<>][^<>]*?)\s*-->\s*\1(?=\s|$|<)/gu
@@ -85,6 +114,9 @@ function inspect(body: string) {
     let line = ''
     let plain = ''
     let display = ''
+    const isHeading = !heading && tokens[i - 1]?.type === 'heading_open'
+    let headingDisplay = ''
+    let headingPlain = ''
     for (const child of token.children ?? []) {
       let part = ''
       if (child.type === 'image') {
@@ -97,13 +129,19 @@ function inspect(body: string) {
         part = child.content
       } else if (child.type === 'softbreak' || child.type === 'hardbreak') part = ' '
       line += part
+      if (isHeading) {
+        if (child.type === 'code_inline') {
+          headingDisplay += cleanHeadingFont(headingPlain) + part
+          headingPlain = ''
+        } else headingPlain += part
+      }
       if (child.type === 'code_inline') {
         display += cleanLegacyPreview(plain) + part
         plain = ''
       } else plain += part
     }
     text.push(line)
-    if (tokens[i - 1]?.type === 'heading_open') heading ||= line
+    if (tokens[i - 1]?.type === 'heading_open') heading ||= headingDisplay + cleanHeadingFont(headingPlain)
     else if (beforeCode && line.trim()) {
       intro.push(line.trim())
       cleanIntro.push((display + cleanLegacyPreview(plain)).trim())
