@@ -8,6 +8,7 @@ import { prepare } from '../services/images'
 import { about,articles,imageResolver,submit } from '../services/repository'
 import { saveDraft,getDraft } from '../services/storage'
 import { renderMarkdown } from '../services/markdown'
+import { collectTags,formatTagInput,parseTagInput,recommendTags } from '../services/tag-suggestions'
 import { exportsFor } from './manage'
 
 export function choose():Page {
@@ -42,22 +43,43 @@ export async function editor(id:string):Promise<Page> {
 }
 function workbench(d:Draft):Page {
   const node=el('section','editor'), m=d.meta, isAbout=d.path===config.aboutPath
+  const knownTags=isAbout?[]:collectTags(articles(),config.aboutPath)
   const status=el('small','muted','已保存到本地'), alert=el('div','danger')
   const fields=el('fieldset','fields'), title=input('给这篇笔记起个名字',m.title), category=input('分类',m.category)
-  const tags=input('标签，用空格或逗号分隔',m.tags.join('，')),summary=input(m.type==='essay'?'长文摘要（必填）':'摘要（留空自动提取）',m.summary)
+  const tags=input('标签，用空格或逗号分隔；多词标签请加双引号',formatTagInput(m.tags))
+  const summary=input(m.type==='essay'?'长文摘要（必填）':'摘要（留空自动提取）',m.summary)
+  const suggestions=el('div','tag-suggestions',el('small','muted','正文匹配的已有标签 · 点击添加'))
+  const tagChoices=el('div','row tag-choices')
+  suggestions.setAttribute('role','group');suggestions.setAttribute('aria-label','正文匹配的已有标签')
+  suggestions.append(tagChoices);suggestions.hidden=true
   const slug=input('文件名标识',m.slug);slug.readOnly=!!d.baseSha||!!d.attachments.length||isAbout
   const meta=el('details','details',el('summary','',`文档路径 · ${d.path}`),el('label','','文件标识（插图或首次发布后固定）',slug))
   title.className='title'
   fields.append(title)
-  if(!isAbout)fields.append(el('div','edit-meta',category,tags,summary),meta)
+  if(!isAbout)fields.append(el('div','edit-meta',category,tags,summary),suggestions,meta)
   const body=el('textarea'); body.value=d.body; body.setAttribute('aria-label','Markdown 正文');body.placeholder='随手记点什么，也可以粘贴或拖入截图。'
   const preview=el('div','preview'),work=el('div','work',body,preview)
   let images=imageResolver(d.attachments)
   let busy=false, processing=false,dirty=false,revision=0,previewTimer=0
   let pending=Promise.resolve()
+  function renderSuggestions() {
+    const names=recommendTags(knownTags,body.value,m.tags)
+    suggestions.hidden=!names.length
+    tagChoices.replaceChildren(...names.map(name=>{
+      const add=button(name,()=>{
+        if(fields.disabled)return
+        const selected=parseTagInput(tags.value)
+        if(selected.some(tag=>tag.toLowerCase()===name.toLowerCase()))return
+        tags.value=formatTagInput([...selected,name]);change();renderSuggestions();tags.focus()
+      },'tag-suggestion')
+      add.setAttribute('aria-label',`添加推荐标签 ${name}`)
+      return add
+    }))
+  }
   function render() {
     clearTimeout(previewTimer)
     preview.replaceChildren(renderMarkdown(body.value,m.type,images.src,toast))
+    renderSuggestions()
   }
   function flush() {
     const seq=revision
@@ -72,7 +94,7 @@ function workbench(d:Draft):Page {
   }
   function change() {
     if(d.job||busy)return
-    m.title=title.value.trim(); m.tags=[...new Set(tags.value.split(/[,，\s]+/).filter(Boolean))]
+    m.title=title.value.trim();m.tags=parseTagInput(tags.value)
     m.category=category.value.trim();m.summary=summary.value.trim();d.body=body.value
     if(!slug.readOnly && /^[a-z\d_-]+$/.test(slug.value) && `docs/${slug.value}.md`!==config.aboutPath) {
       m.slug=slug.value; d.path=`docs/${m.slug}.md`;meta.querySelector('summary')!.textContent=`文档路径 · ${d.path}`
