@@ -57,12 +57,12 @@ function button(label: string, action: () => void) {
 }
 
 const prompt = /^\s*[$#]\s+/
+const newline = String.fromCharCode(10)
 function enhanceCode(code: HTMLElement, notify: (s: string) => void) {
   const pre = code.parentElement!
-  const source = (code.textContent ?? '').replace(/
-$/, '')
-  const lines = source.split('
-')
+  const text = code.textContent ?? ''
+  const source = text.endsWith(newline) ? text.slice(0, -1) : text
+  const lines = source.split(newline)
   const tag = code.className.replace(/^language-/, '').toLowerCase()
   // A leading # in a shell script may be a comment, not a root prompt.
   const script = /^(bash|sh|zsh)$/.test(tag)
@@ -82,8 +82,7 @@ $/, '')
   const block = element('div', session ? 'code-block terminal' : 'code-block')
   const bar = element('div', 'code-bar')
   const label = session ? 'Terminal' : tag || 'text'
-  const numbers = element('span', 'line-numbers', lines.map((_, i) => i + 1).join('
-'))
+  const numbers = element('span', 'line-numbers', lines.map((_, i) => i + 1).join(newline))
   numbers.setAttribute('aria-hidden', 'true')
   pre.prepend(numbers)
   pre.tabIndex = 0
@@ -103,8 +102,7 @@ $/, '')
   const copy = button(copyLabel, async () => {
     copy.disabled = true
     try {
-      await navigator.clipboard.writeText(commands.length ? commands.join('
-') : source)
+      await navigator.clipboard.writeText(commands.length ? commands.join(newline) : source)
       copy.textContent = '已复制'
     } catch {
       copy.textContent = '复制失败'
@@ -218,7 +216,7 @@ function lightbox(root: HTMLElement, images: HTMLImageElement[], index: number) 
   }
   const close = () => dialog.close()
   const actions = element('div', 'photo-actions')
-  if (images.length > 1) actions.append(button('上一张', () => move(-1)), button('下一张', close))
+  if (images.length > 1) actions.append(button('上一张', () => move(-1)), button('下一张', () => move(1)))
   actions.append(button('关闭', close))
   dialog.append(photo, caption, actions)
   dialog.addEventListener('close', () => dialog.remove(), { once: true })
