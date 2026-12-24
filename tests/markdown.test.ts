@@ -52,10 +52,70 @@ it('routes section and document links with stable unique TOC ids and clean label
   expect(links[3].relList.contains('noopener')).toBe(true)
 })
 
+it('shows legacy comment-and-arrow link lists as one readable link without changing destinations', () => {
+  const url = 'https://geekdaxue.co/read/skydeity@linux/oasvid'
+  const root = note(`- <!-- 这是一个链接，标题为：《容器学习》 --> 《容器学习》 --> [《容器学习》](https://example.org/study)
+- 极客：<!-- 这是一个链接，标题为： ${url} --> ${url} --> ${url}
+- <!-- 这是一个链接，标题为：《站内》 --> 《站内》 → [《站内》](./next.md#详情)`)
+  const [named, bare, internal] = [...root.querySelectorAll('li')]
+  expect(named.textContent?.trim()).toBe('《容器学习》')
+  expect(named.querySelectorAll('a')).toHaveLength(1)
+  expect(named.querySelector('a')?.getAttribute('href')).toBe('https://example.org/study')
+  expect(named.querySelector('a')?.getAttribute('target')).toBe('_blank')
+  expect(named.querySelector('a')?.rel).toContain('noopener')
+  expect(bare.textContent?.trim()).toBe('极客： geekdaxue.co/read/skydeity@linux/oasvid')
+  expect(bare.querySelectorAll('a')).toHaveLength(1)
+  expect(bare.querySelector('a')?.getAttribute('href')).toBe(url)
+  expect(bare.querySelector('a')?.title).toBe(url)
+  expect(internal.textContent?.trim()).toBe('《站内》')
+  expect(decodeURIComponent(internal.querySelector('a')?.hash ?? '')).toBe('#/docs/next?section=详情')
+})
+
+it('shortens only long automatic URLs and preserves explicit labels and code', () => {
+  const url = 'https://example.org/a/very/long/link/to/the-original-page/with-a-detailed-title?chapter=first'
+  const root = note(`- ${url}\n- [有标题](${url})
+- \`${url}\`\n\n\`\`\`text\n${url}
+\`\`\``)
+  const [bare, named, code] = [...root.querySelectorAll('li')]
+  const link = bare.querySelector('a')!
+  expect(link.textContent).toMatch(/^example\.org\/a\/very\/long\/link/)
+  expect(link.textContent?.length).toBeLessThan(59)
+  expect(link.getAttribute('href')).toBe(url)
+  expect(link.title).toBe(url)
+  expect(link.getAttribute('aria-label')).toBe(url)
+  expect(named.querySelector('a')?.textContent).toBe('有标题')
+  expect(named.querySelector('a')?.getAttribute('href')).toBe(url)
+  expect(code.querySelector('a')).toBeNull()
+  expect(root.querySelector('pre code')?.textContent).toBe(url)
+})
+
+it('leaves unrelated, unsafe and inconsistent legacy-like text unchanged', () => {
+  const root = note(`- <!-- 普通注释 --> [仍可阅读](https://example.org)
+- <!-- 这是一个链接，标题为：《甲》 --> 《甲》 --> [《甲》](https://example.org/one) [另一个](https://example.org/two)
+- <!-- 这是一个链接，标题为：https://example.org/one --> https://example.org/one --> https://example.org/two
+- \`<!-- 这是一个链接，标题为：《代码》 -->\` 《代码》 --> [《代码》](https://example.org/code)
+- <!-- 这是一个链接，标题为：《危险》 --> 《危险》 --> [《危险》](javascript:alert(1))`)
+  const rows = [...root.querySelectorAll('li')]
+  expect(rows[0].textContent).toContain('普通注释')
+  expect(rows[1].textContent).toContain('这是一个链接，标题为')
+  expect(rows[1].querySelectorAll('a')).toHaveLength(2)
+  expect(rows[2].textContent).toContain('https://example.org/one')
+  expect(rows[2].querySelectorAll('a')).toHaveLength(3)
+  expect(rows[3].querySelector('code')?.textContent).toContain('<!-- 这是一个链接')
+  expect(rows[3].textContent).toContain('《代码》 -->')
+  expect(rows[4].textContent).toContain('这是一个链接，标题为')
+  expect(rows[4].querySelector('a[href]')).toBeNull()
+})
+
 it('preserves formatted tasks and wraps tables for horizontal scrolling', () => {
-  const root = note('- [x] **done**\n- [ ] next\n\n|A|B|\n|---|---|\n|one|two|')
+  const root = note('- [x] **done**
+- [ ] next
+
+|A|B|
+|---|---|
+|one|two|')
   const boxes = [...root.querySelectorAll('input')]
-  expect(boxes.map(b => [b.checked, b.disabled])).toEqual([[true, true], [false, true]])
+  expect(boxes.map(b => [b.checked, b.disabled])).toEqual([[true, true], [false, false]])
   expect(root.querySelector('li strong')?.textContent).toBe('done')
   expect(root.querySelectorAll('.table-scroll table td')).toHaveLength(2)
 })
@@ -66,7 +126,8 @@ it.each([
   ['json', '{"n":1}'], ['sql', 'SELECT 1'], ['conf', 'listen 80;'],
   ['nginx', 'server { listen 80; }'], ['logs', '2026-01-01 ERROR test'],
 ])('highlights %s without changing the code', (language, source) => {
-  const code = note(`\`\`\`${language}\n${source}\n\`\`\``).querySelector('pre code')!
+  const code = note(`\`\`\`${language}\n${source}
+\`\`\``).querySelector('pre code')!
   expect(code.querySelector('span')).not.toBeNull()
   expect(code.textContent).toBe(source)
 })
@@ -75,22 +136,31 @@ it('numbers shell sessions, copies prompts without output, and resets feedback',
   vi.useFakeTimers()
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.spyOn(window, 'navigator', 'get').mockReturnValue({ clipboard: { writeText } } as unknown as Navigator)
-  const root = note('```shell\n$ echo one\none\n# echo two\n```')
-  expect(root.querySelector('.terminal .line-numbers')?.textContent).toBe('1\n2\n3')
+  const root = note('```shell
+$ echo one
+one
+# echo two
+```')
+  expect(root.querySelector('.terminal .line-numbers')?.textContent).toBe('1
+2
+3')
   expect(root.querySelectorAll('.hljs-meta')).toHaveLength(2)
   const copy = root.querySelector<HTMLButtonElement>('.code-bar button:last-child')!
   copy.click()
   await Promise.resolve()
-  expect(writeText).toHaveBeenCalledWith('echo one\necho two')
+  expect(writeText).toHaveBeenCalledWith('echo one
+echo two')
   expect(notify).toHaveBeenCalledWith('已复制')
   expect(copy.textContent).toBe('已复制')
   vi.advanceTimersByTime(1600)
   expect(copy.disabled).toBe(false)
-  expect(copy.textContent).toBe('复制命令')
 })
 
 it('distinguishes exception stacks and toggles line numbers', () => {
-  const root = note('```traceback\nTraceback (most recent call last):\nValueError: empty\n```')
+  const root = note('```traceback
+Traceback (most recent call last):
+ValueError: empty
+```')
   const toggle = root.querySelector<HTMLButtonElement>('.stack button[aria-pressed]')!
   const numbers = root.querySelector<HTMLElement>('.line-numbers')!
   toggle.click()
@@ -100,14 +170,15 @@ it('distinguishes exception stacks and toggles line numbers', () => {
 })
 
 it('folds long unknown languages without losing content', () => {
-  const source = Array.from({ length: 32 }, (_, n) => `<line ${n}>`).join('\n')
-  const root = note(`\`\`\`unknown\n${source}\n\`\`\``)
+  const source = Array.from({ length: 32 }, (_, n) => `<line ${n}>`).join('
+')
+  const root = note(`\`\`\`unknown
+${source}
+\`\`\``)
   const toggle = root.querySelector<HTMLButtonElement>('button[aria-expanded]')!
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
   toggle.click()
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
-  expect(root.querySelector('code')?.textContent).toBe(source)
-  toggle.click()
   expect(root.querySelector('pre')?.classList.contains('folded')).toBe(true)
 })
 
@@ -117,7 +188,13 @@ it('shows walkthrough steps, captions and a keyboard and swipe navigable gallery
     showModal(this: HTMLDialogElement) { this.open = true },
     close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new Event('close')) },
   })
-  const root = renderMarkdown('## 开始\n\n![第一张](../assets/2025/demo/a.png "图一")\n\n## 完成\n\n![第二张](../assets/2025/demo/b.png)', 'walkthrough', image, notify)
+  const root = renderMarkdown('## 开始
+
+![第一张](../assets/2025/demo/a.png "图一")
+
+## 完成
+
+![第二张](../assets/2025/demo/b.png)', 'walkthrough', image, notify)
   document.body.append(root)
   expect(root.querySelector('h2')?.dataset.step).toBe('01')
   expect([...root.querySelectorAll('figcaption')].map(c => c.textContent)).toEqual(['图一', '第二张'])

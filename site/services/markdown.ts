@@ -30,6 +30,10 @@ hljs.registerLanguage('log', () => ({
 }))
 
 const md = new MarkdownIt({ html: false, linkify: true })
+md.renderer.rules.link_open = (tokens, i, options, _env, renderer) => {
+  if (tokens[i].markup === 'linkify') tokens[i].attrJoin('class', 'auto-url')
+  return renderer.renderToken(tokens, i, options)
+}
 // Keep image paths inert until they have passed the repository path check.
 const renderImage = md.renderer.rules.image!
 md.renderer.rules.image = (tokens, i, options, env, renderer) => {
@@ -55,8 +59,10 @@ function button(label: string, action: () => void) {
 const prompt = /^\s*[$#]\s+/
 function enhanceCode(code: HTMLElement, notify: (s: string) => void) {
   const pre = code.parentElement!
-  const source = (code.textContent ?? '').replace(/\n$/, '')
-  const lines = source.split('\n')
+  const source = (code.textContent ?? '').replace(/
+$/, '')
+  const lines = source.split('
+')
   const tag = code.className.replace(/^language-/, '').toLowerCase()
   // A leading # in a shell script may be a comment, not a root prompt.
   const script = /^(bash|sh|zsh)$/.test(tag)
@@ -76,7 +82,8 @@ function enhanceCode(code: HTMLElement, notify: (s: string) => void) {
   const block = element('div', session ? 'code-block terminal' : 'code-block')
   const bar = element('div', 'code-bar')
   const label = session ? 'Terminal' : tag || 'text'
-  const numbers = element('span', 'line-numbers', lines.map((_, i) => i + 1).join('\n'))
+  const numbers = element('span', 'line-numbers', lines.map((_, i) => i + 1).join('
+'))
   numbers.setAttribute('aria-hidden', 'true')
   pre.prepend(numbers)
   pre.tabIndex = 0
@@ -96,7 +103,8 @@ function enhanceCode(code: HTMLElement, notify: (s: string) => void) {
   const copy = button(copyLabel, async () => {
     copy.disabled = true
     try {
-      await navigator.clipboard.writeText(commands.length ? commands.join('\n') : source)
+      await navigator.clipboard.writeText(commands.length ? commands.join('
+') : source)
       copy.textContent = '已复制'
     } catch {
       copy.textContent = '复制失败'
@@ -164,12 +172,42 @@ function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
   }
 }
 
+function tidyLinks(root: HTMLElement) {
+  for (const li of root.querySelectorAll('li')) {
+    const line = li.children.length === 1 && li.firstElementChild?.tagName === 'P' ? li.firstElementChild : li
+    if ([...line.children].some(child => child.tagName !== 'A')) continue
+    const match = /^(.*?)<!--\s*这是一个链接，标题为：\s*(.*?)\s*-->\s*(.*?)\s*(?:-->|→)\s*(.*?)\s*$/s.exec(line.textContent ?? '')
+    if (!match) continue
+    const [, prefix, title, repeated, ending] = match.map(part => part.trim())
+    const links = [...line.querySelectorAll<HTMLAnchorElement>(':scope > a')]
+    const final = links.at(-1)
+    const href = final?.getAttribute('href')
+    if (!href || !title || repeated !== title || ending !== title || final?.textContent?.trim() !== ending) continue
+    if (links.some(link => link.getAttribute('href') !== href)) continue
+    if (/^https?:\/\//i.test(title) && title !== href) continue
+    if (/^https?:\/\//i.test(title)) final.classList.add('auto-url', 'legacy-link')
+    line.replaceChildren(...(prefix ? [`${prefix} `] : []), final)
+  }
+  for (const link of root.querySelectorAll<HTMLAnchorElement>('a.auto-url[href]')) {
+    const href = link.getAttribute('href')!
+    const label = link.textContent?.trim() ?? ''
+    if (!/^https?:\/\//i.test(href) || (label.length <= 58 && !link.classList.contains('legacy-link')) || link.children.length) continue
+    if (link.closest('li,p')?.textContent?.includes('<!-- 这是一个链接，标题为：')) continue
+    try {
+      const url = new URL(href)
+      const address = `${url.host}${url.pathname}${url.search}${url.hash}`
+      link.textContent = address.length > 58 ? `${address.slice(0, 34)}…${address.slice(-17)}` : address
+      link.title = href
+      link.setAttribute('aria-label', href)
+    } catch { /* Keep unusual URLs as they were rendered. */ }
+  }
+}
+
 function lightbox(root: HTMLElement, images: HTMLImageElement[], index: number) {
   const dialog = element('dialog', 'article-lightbox')
   dialog.setAttribute('aria-label', '查看图片')
   const photo = element('img')
   const caption = element('div', 'photo-caption')
-  caption.setAttribute('aria-live', 'polite')
   function move(offset: number) {
     index = (index + offset + images.length) % images.length
     const current = images[index]
@@ -255,6 +293,7 @@ export function renderMarkdown(body: string, type: Kind, image: (repoPath: strin
     ALLOWED_ATTR: ['class', 'href', 'alt', 'title', 'start', 'data-image'],
   }) ?? body)
   enhanceLinks(root, image)
+  tidyLinks(root)
   enhanceImages(root, image)
   for (const code of root.querySelectorAll<HTMLElement>('pre > code')) enhanceCode(code, notify)
   for (const li of root.querySelectorAll('li')) {
