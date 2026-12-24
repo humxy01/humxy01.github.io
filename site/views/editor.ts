@@ -1,4 +1,4 @@
-import { ArrowLeft, Bold, CodeXml, Feather, Heading2, ImagePlus, Images, Italic, Link2, Quote, Send, Save } from 'lucide'
+import { ArrowLeft, Bold, CodeXml, Feather, Heading2, ImagePlus, Images, Italic, Link2, Quote, Send, Save, Trash2 } from 'lucide'
 import { config } from '../config'
 import { kinds,type Draft,type Kind } from '../types'
 import { button,el,failure,icon,input,link,message,missing,toast,tool,type Page } from '../components/ui'
@@ -6,7 +6,7 @@ import { abandonJob,fromEntry,importFile,makeDraft,start } from '../services/dra
 import { api } from '../services/auth'
 import { prepare } from '../services/images'
 import { about,articles,imageResolver,submit } from '../services/repository'
-import { saveDraft,getDraft } from '../services/storage'
+import { dropDraft,saveDraft,getDraft } from '../services/storage'
 import { renderMarkdown } from '../services/markdown'
 import { collectTags,formatTagInput,parseTagInput,recommendTags } from '../services/tag-suggestions'
 import { exportsFor } from './manage'
@@ -60,7 +60,7 @@ function workbench(d:Draft):Page {
   const body=el('textarea'); body.value=d.body; body.setAttribute('aria-label','Markdown 正文');body.placeholder='随手记点什么，也可以粘贴或拖入截图。'
   const preview=el('div','preview'),work=el('div','work',body,preview)
   let images=imageResolver(d.attachments)
-  let busy=false, processing=false,dirty=false,revision=0,previewTimer=0
+  let busy=false, processing=false,dirty=false,discarding=false,revision=0,previewTimer=0
   let pending=Promise.resolve()
   function renderSuggestions() {
     const names=recommendTags(knownTags,body.value,m.tags)
@@ -82,6 +82,7 @@ function workbench(d:Draft):Page {
     renderSuggestions()
   }
   function flush() {
+    if(discarding)return pending
     const seq=revision
     pending=pending.catch(()=>{}).then(async()=>{
       if(!dirty || seq!==revision) return
@@ -149,6 +150,7 @@ function workbench(d:Draft):Page {
   fields.append(el('div','row tools-line',toolbar,modes),work)
   node.dataset.mode=innerWidth<768?'write':'split'
   const save=button('发布',send,'btn primary',Send)
+  const discard=d.baseSha?button('放弃本次修改',discardEdit,'btn discard-edit',Trash2):null
   const retry=button('重新提交',send,'btn primary',Send)
   const continueEdit=button('取消本次提交，继续写',async()=>{
     if(!confirm('取消未完成的发布并清理临时分支？本地草稿会保留。')) return
@@ -168,7 +170,22 @@ function workbench(d:Draft):Page {
   const recovery=el('div','row recovery',retry,continueEdit,compare)
   function lock(){
     fields.disabled=busy||!!d.job;save.hidden=!!d.job;recovery.hidden=!d.job||busy
+    if(discard) discard.hidden=busy||!!d.job
     if(d.job&&!busy) status.textContent=`等待重试 · 已上传 ${d.job.uploaded.length} 张图`
+  }
+  async function discardEdit() {
+    if(busy||processing||d.job) return toast('请等图片处理或提交完成。')
+    if(!confirm('确定放弃本次修改？只会删除这份本地草稿和未发布图片，不会更改 GitHub 中的原文。操作无法撤销，建议先下载备份。')) return
+    busy=true;discarding=true;lock();status.textContent='正在放弃本次修改…';alert.textContent=''
+    let removed=false
+    try {
+      await pending.catch(()=>{})
+      await dropDraft(d.id,d.saved)
+      dirty=false;removed=true
+    } catch(e) {
+      status.textContent='放弃失败，本地草稿仍在';alert.textContent=message(e)
+    } finally {discarding=false;busy=false;lock()}
+    if(removed)location.replace(isAbout?'#/about':`#/docs/${m.slug}`)
   }
   async function send() {
     if(busy||processing) return toast('请等当前操作完成。')
@@ -183,10 +200,10 @@ function workbench(d:Draft):Page {
       status.textContent=dirty?'未保存，请下载备份':'未发布 · 本地草稿已保留';alert.textContent=message(e)
     } finally {busy=false;lock()}
   }
-  const saveLocal=()=>flush().then(()=>toast('已保存到本地'))
+  const saveLocal=()=>discarding?Promise.resolve():flush().then(()=>toast('已保存到本地'))
   function key(e:KeyboardEvent) {if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();void saveLocal().catch(failure)}}
   window.addEventListener('keydown',key)
-  node.append(el('div','row editor-head',link('草稿箱','#/drafts','ink',ArrowLeft),el('span','sticker',isAbout?'关于页':kinds[m.type]),status,tool(Save,'保存本地草稿',saveLocal),save),alert,recovery,fields,backup)
+  node.append(el('div','row editor-head',link('草稿箱','#/drafts','ink',ArrowLeft),el('span','sticker',isAbout?'关于页':kinds[m.type]),status,tool(Save,'保存本地草稿',saveLocal),...(discard?[discard]:[]),save),alert,recovery,fields,backup)
   lock();render();refreshExports()
   return {node,busy:()=>dirty||processing||busy,async leave(){
     if(processing||busy) {toast('请等图片处理或提交完成。');return false}
