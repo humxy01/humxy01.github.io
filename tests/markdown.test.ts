@@ -68,6 +68,23 @@ it('shows legacy comment-and-arrow link lists as one readable link without chang
   expect(decodeURIComponent(internal.querySelector('a')?.hash ?? '')).toBe('#/docs/next?section=详情')
 })
 
+it('collapses outline entries with a comment followed directly by one link', () => {
+  const url = 'https://geekdaxue.co/read/skydeity@linux/oasvid'
+  const root = note(markdownLines(
+    '- <!-- 这是一个链接，标题为：《容器学习》 --> [《容器学习》](https://example.org/study)',
+    `- 极客：<!-- 这是一个链接，标题为：${url} --> ${url}`,
+    '- <!-- 这是一个链接，标题为：《不同标题》 --> [《实际标题》](https://example.org/other)'
+  ))
+  const [named, bare, mismatched] = [...root.querySelectorAll('li')]
+  expect(named.textContent?.trim()).toBe('《容器学习》')
+  expect(named.querySelectorAll('a')).toHaveLength(1)
+  expect(named.querySelector('a')?.getAttribute('href')).toBe('https://example.org/study')
+  expect(bare.textContent?.trim()).toBe('极客： geekdaxue.co/read/skydeity@linux/oasvid')
+  expect(bare.querySelectorAll('a')).toHaveLength(1)
+  expect(bare.querySelector('a')?.getAttribute('href')).toBe(url)
+  expect(mismatched.textContent).toContain('这是一个链接，标题为')
+})
+
 it('shortens only long automatic URLs and preserves explicit labels and code', () => {
   const url = 'https://example.org/a/very/long/link/to/the-original-page/with-a-detailed-title?chapter=first'
   const root = note(markdownLines(

@@ -174,13 +174,15 @@ function tidyLinks(root: HTMLElement) {
   for (const li of root.querySelectorAll('li')) {
     const line = li.children.length === 1 && li.firstElementChild?.tagName === 'P' ? li.firstElementChild : li
     if ([...line.children].some(child => child.tagName !== 'A')) continue
-    const match = /^(.*?)<!--\s*这是一个链接，标题为：\s*(.*?)\s*-->\s*(.*?)\s*(?:-->|→)\s*(.*?)\s*$/s.exec(line.textContent ?? '')
+    const match = /^(.*?)<!--\s*这是一个链接，标题为：\s*(.*?)\s*-->\s*(.*?)\s*$/s.exec(line.textContent ?? '')
     if (!match) continue
-    const [, prefix, title, repeated, ending] = match.map(part => part.trim())
+    const [, prefix, title, tail] = match.map(part => part.trim())
+    const repeated = /^(.*?)\s*(?:-->|→)\s*(.*?)$/s.exec(tail)
+    if (tail !== title && (!repeated || repeated[1].trim() !== title || repeated[2].trim() !== title)) continue
     const links = [...line.querySelectorAll<HTMLAnchorElement>(':scope > a')]
     const final = links.at(-1)
     const href = final?.getAttribute('href')
-    if (!href || !title || repeated !== title || ending !== title || final?.textContent?.trim() !== ending) continue
+    if (!href || !title || final?.textContent?.trim() !== title) continue
     if (links.some(link => link.getAttribute('href') !== href)) continue
     if (/^https?:\/\//i.test(title) && title !== href) continue
     if (/^https?:\/\//i.test(title)) final.classList.add('auto-url', 'legacy-link')
