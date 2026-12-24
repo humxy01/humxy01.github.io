@@ -208,6 +208,7 @@ function lightbox(root: HTMLElement, images: HTMLImageElement[], index: number) 
   dialog.setAttribute('aria-label', '查看图片')
   const photo = element('img')
   const caption = element('div', 'photo-caption')
+  caption.setAttribute('aria-live', 'polite')
   function move(offset: number) {
     index = (index + offset + images.length) % images.length
     const current = images[index]
@@ -217,7 +218,7 @@ function lightbox(root: HTMLElement, images: HTMLImageElement[], index: number) 
   }
   const close = () => dialog.close()
   const actions = element('div', 'photo-actions')
-  if (images.length > 1) actions.append(button('上一张', () => move(-1)), button('下一张', () => move(1)))
+  if (images.length > 1) actions.append(button('上一张', () => move(-1)), button('下一张', close))
   actions.append(button('关闭', close))
   dialog.append(photo, caption, actions)
   dialog.addEventListener('close', () => dialog.remove(), { once: true })

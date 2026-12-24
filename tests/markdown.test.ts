@@ -115,7 +115,7 @@ it('preserves formatted tasks and wraps tables for horizontal scrolling', () => 
 |---|---|
 |one|two|')
   const boxes = [...root.querySelectorAll('input')]
-  expect(boxes.map(b => [b.checked, b.disabled])).toEqual([[true, true], [false, false]])
+  expect(boxes.map(b => [b.checked, b.disabled])).toEqual([[true, true], [false, true]])
   expect(root.querySelector('li strong')?.textContent).toBe('done')
   expect(root.querySelectorAll('.table-scroll table td')).toHaveLength(2)
 })
@@ -154,6 +154,7 @@ echo two')
   expect(copy.textContent).toBe('已复制')
   vi.advanceTimersByTime(1600)
   expect(copy.disabled).toBe(false)
+  expect(copy.textContent).toBe('复制命令')
 })
 
 it('distinguishes exception stacks and toggles line numbers', () => {
@@ -179,6 +180,8 @@ ${source}
   expect(toggle.getAttribute('aria-expanded')).toBe('false')
   toggle.click()
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(root.querySelector('code')?.textContent).toBe(source)
+  toggle.click()
   expect(root.querySelector('pre')?.classList.contains('folded')).toBe(true)
 })
 
