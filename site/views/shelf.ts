@@ -1,7 +1,8 @@
-import { ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Images, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
+import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Images, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
 import { authorEntry,config, github, profile, url } from '../config'
 import { button,date,el,icon,input,link,message,picture,tool, type Page } from '../components/ui'
 import { api } from '../services/auth'
+import { archiveYears, type ArchiveYear } from '../services/archive'
 import { importFile } from '../services/drafts'
 import { articles, imageResolver } from '../services/repository'
 import { search } from '../services/search'
@@ -58,12 +59,40 @@ function empty() {
   }
   return paper
 }
+function archivePanel(entries:Entry[]) {
+  const years=archiveYears(entries), panel=el('section','sheet archive-panel')
+  panel.setAttribute('aria-label','文档归档')
+  function showYears(focusYear?:string) {
+    const list=el('div','archive-years')
+    let previous:HTMLButtonElement|undefined
+    for(const group of years) {
+      const year=button('',()=>showMonths(group),'archive-year')
+      year.setAttribute('aria-label',`查看 ${group.year} 年月度文档，共 ${group.count} 篇`)
+      year.append(el('span','',`${group.year} 年`),el('small','',`${group.count} 篇`))
+      list.append(year)
+      if(group.year===focusYear) previous=year
+    }
+    if(!years.length) list.append(el('p','muted','还没有已发布文档。'))
+    panel.replaceChildren(el('div','row archive-heading',icon(CalendarDays,19),el('h2','','年度文档')),list)
+    previous?.focus()
+  }
+  function showMonths(group:ArchiveYear) {
+    const back=button('返回年度文档',()=>showYears(group.year),'ink archive-back',ArrowLeft)
+    const months=el('div','archive-months')
+    group.months.forEach((count,index)=>months.append(el('div',`archive-month${count?'':' is-empty'}`,
+      el('span','',`${String(index+1).padStart(2,'0')} 月`),el('small','',`${count} 篇`))))
+    panel.replaceChildren(el('div','archive-heading',el('h2','',`${group.year} 年 · 月度文档`),back),months)
+    back.focus()
+  }
+  showYears()
+  return panel
+}
 export function home():Page {
   const all=articles(), images=imageResolver()
   const title=el('div','heading row',icon(Feather,26),el('h1','','最近写的'),el('span','count',`共 ${all.length} 篇`))
   const more=link('全部文档','#/docs','ink more'); more.append(icon(ArrowRight))
   const feed=el('section','feed',title,...(all.length?all.slice(0,config.homeRecentCount).map(e=>card(e,images.src)):[empty()]),more)
-  return {node:el('div','home',feed,identity()),dispose:images.release}
+  return {node:el('div','home',feed,el('div','home-sidebar',identity(),archivePanel(all))),dispose:images.release}
 }
 export function documents(params:URLSearchParams):Page {
   const all=articles(), images=imageResolver()
