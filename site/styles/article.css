@@ -17,7 +17,7 @@
 .prose h2 { font-size: 1.48em; }
 .prose h3 { font-size: 1.2em; }
 .prose > :first-child { margin-top: 0; }
-.prose > :last-child { margin-bottom: 0; }
+.prose > :last-child:not(.article-lightbox) { margin-bottom: 0; }
 .prose p { margin: 1em 0; }
 .prose a[href] { color: var(--green); text-decoration: underline; text-underline-offset: .22em; }
 .prose a[href]:hover { color: var(--orange); }

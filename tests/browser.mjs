@@ -401,8 +401,17 @@ try {
   await page.waitForSelector('.preview img[src^="blob:"]');await page.reload();await page.waitForSelector('.preview img[src^="blob:"]')
   assert.match(await page.locator('.work textarea').inputValue(),/\.\.\/assets\/\d{4}\//)
   assert.equal(await page.locator('.preview img').evaluate(i=>i.naturalWidth),1400)
-  await page.locator('.zoom-image').click();await page.waitForSelector('dialog');await page.keyboard.press('Escape')
+  const checkCenteredImage=async()=>{
+    const offset=await page.locator('dialog.article-lightbox').evaluate(dialog=>{
+      const box=dialog.getBoundingClientRect()
+      return Math.abs((box.top+box.bottom)/2-innerHeight/2)
+    })
+    assert.ok(offset<3,`Image viewer should be vertically centered, not ${offset}px off-center`)
+  }
+  await page.locator('.zoom-image').click();await page.locator('dialog.article-lightbox').waitFor()
+  await checkCenteredImage();await page.keyboard.press('Escape')
   await page.setViewportSize({width:320,height:840});await fit()
+  await page.locator('.zoom-image').click();await checkCenteredImage();await page.keyboard.press('Escape')
   await go('#/settings')
   await page.evaluate(key=>localStorage.setItem(key,'github_pat_old'),tokenKey)
   await page.getByRole('button',{name:'清除本地令牌'}).click()
