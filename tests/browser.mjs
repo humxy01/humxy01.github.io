@@ -637,47 +637,81 @@ try {
   assert.ok(await page.locator('.toc a').nth(3).evaluate(a=>a.classList.contains('active')))
   const readerLayout=()=>page.evaluate(()=>{
     const toc=document.querySelector('.reader .toc')
-    const label=toc.querySelector('.toc-link:last-child .toc-label')
+    const reading=document.querySelector('.reading').getBoundingClientRect()
+    const tocRect=toc.getBoundingClientRect()
+    const link=toc.querySelector('.toc-link:last-child')
+    const label=link.querySelector('.toc-label')
     return {
-      reading:document.querySelector('.reading').getBoundingClientRect().width,
-      tocWidth:toc.getBoundingClientRect().width,
+      reading:reading.width,
+      gap:tocRect.left-reading.right,
+      tocWidth:tocRect.width,
+      tocRight:tocRect.right,
+      linkRight:link.getBoundingClientRect().right,
+      pageRight:document.documentElement.clientWidth,
+      pageWidth:document.documentElement.scrollWidth,
       direction:getComputedStyle(toc).direction,
       labelDirection:getComputedStyle(label).direction,
       scrollbar:getComputedStyle(toc).scrollbarWidth,
       labelHeight:label.getBoundingClientRect().height,
       labelLineHeight:parseFloat(getComputedStyle(label).lineHeight),
+      labelWidth:label.clientWidth,
+      labelScrollWidth:label.scrollWidth,
+      overflow:getComputedStyle(label).textOverflow,
+      whiteSpace:getComputedStyle(label).whiteSpace,
       shortHeight:toc.querySelector('.toc-link:first-of-type .toc-label').getBoundingClientRect().height,
       activeLine:getComputedStyle(toc.querySelector('.toc-link.active'),'::before').width
     }
   })
   const roomy=await readerLayout()
   assert.ok(roomy.reading>600 && roomy.tocWidth>=280,JSON.stringify(roomy))
-  assert.equal(roomy.direction,'rtl','TOC native scrollbar must sit to the left')
+  assert.equal(roomy.direction,'ltr','The TOC scrollbar belongs on the right edge')
   assert.equal(roomy.labelDirection,'ltr','Headings and numbers must read left to right')
   assert.equal(roomy.scrollbar,'thin')
   assert.equal(roomy.activeLine,'2px')
   assert.ok(roomy.shortHeight<=roomy.labelLineHeight*1.2,'Ordinary titles should fit without wrapping')
-  assert.ok(roomy.labelHeight>roomy.labelLineHeight*2,'Exceptionally long titles must wrap instead of truncating')
-  await page.setViewportSize({width:1280,height:420});await fit()
-  assert.ok(await page.locator('.toc').evaluate(toc=>{
-    toc.scrollTop=60
-    return toc.scrollHeight>toc.clientHeight && toc.scrollTop>0
-  }),'The left-side scrollbar must remain scrollable')
-  for(const width of [320,390,899,900,1280]) {
+  assert.ok(roomy.labelHeight<=roomy.labelLineHeight*1.2,'Long TOC titles must stay on one line')
+  assert.ok(roomy.labelScrollWidth>roomy.labelWidth,'Long TOC titles must be clipped')
+  assert.equal(roomy.overflow,'ellipsis')
+  assert.equal(roomy.whiteSpace,'nowrap')
+  assert.equal(await page.locator('.toc a').last().getAttribute('title'),`1.1.1.1.1.1 ${longTitle}`)
+  assert.equal(await page.locator('.toc .toc-label').last().textContent(),longTitle)
+  await page.setViewportSize({width:1280,height:320});await fit()
+  assert.ok(await page.locator('.toc').evaluate(toc=>toc.scrollHeight>toc.clientHeight),'The TOC should scroll independently')
+  await page.locator('.toc').focus();await page.keyboard.press('End')
+  await page.waitForFunction(()=>document.querySelector('.toc').scrollTop>0)
+  for(const width of [320,390,899,900,1280,1680]) {
     await page.setViewportSize({width,height:850});await fit()
     if(width<=899) {
       await page.locator('.toc-trigger').click()
       assert.ok(await page.locator('.toc').isVisible())
-      assert.equal((await readerLayout()).direction,'rtl')
-      await fit()
+      const layout=await readerLayout()
+      assert.equal(layout.direction,'ltr')
+      assert.ok(layout.tocRight<=layout.pageRight-18 && layout.tocWidth<=Math.min(320,width*.85)+1,JSON.stringify(layout))
+      assert.ok(layout.labelHeight<=layout.labelLineHeight*1.2,JSON.stringify(layout))
+      assert.ok(layout.pageWidth<=layout.pageRight+1,JSON.stringify(layout))
       await page.locator('.toc a').nth(3).click()
       assert.equal(await page.locator('.toc.open').count(),0)
     } else {
       assert.ok(await page.locator('.toc').isVisible())
       const layout=await readerLayout()
       assert.ok(layout.reading>510 && layout.tocWidth>=190,JSON.stringify(layout))
+      assert.ok(Math.abs(layout.tocRight-layout.pageRight)<=1,'The TOC scrollbar must sit beside the page scrollbar: '+JSON.stringify(layout))
+      assert.ok(Math.abs(layout.gap-(width<=980?24:28))<=1,JSON.stringify(layout))
+      assert.ok(layout.linkRight<=layout.tocRight && layout.linkRight<=layout.tocRight-layout.tocWidth+Math.min(290,Math.max(190,width*.23))+1,
+        'TOC text must stay in its narrow column: '+JSON.stringify(layout))
+      assert.ok(layout.labelHeight<=layout.labelLineHeight*1.2 && layout.labelScrollWidth>layout.labelWidth,JSON.stringify(layout))
+      assert.ok(layout.pageWidth<=layout.pageRight+1,'No horizontal page overflow: '+JSON.stringify(layout))
     }
   }
+  index.documents=[{...legacyEntry,type:'essay'}]
+  await page.setViewportSize({width:1680,height:850})
+  await readGo('#/docs/legacy-preview');await page.reload();await page.locator('.reader .toc').waitFor()
+  const normalEssay=await readerLayout()
+  await page.getByRole('button',{name:'加宽'}).click()
+  const wideEssay=await readerLayout()
+  assert.ok(wideEssay.reading>normalEssay.reading && Math.abs(wideEssay.tocRight-wideEssay.pageRight)<=1,JSON.stringify(wideEssay))
+  assert.equal(await page.locator('.progress').evaluate(p=>getComputedStyle(p).top),'0px')
+  await page.getByRole('button',{name:'标准宽度'}).click()
   index.documents=[{...legacyEntry,preview:undefined}]
   await readGo('#/');await page.reload();await page.locator('.feed .card').waitFor()
   assert.equal(await page.locator('.feed .card p').innerText(),'目录 《容器学习》','Old indexes must display safely')

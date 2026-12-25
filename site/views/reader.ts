@@ -56,11 +56,13 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
   }
   const headings=[...prose.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
   const toc=el('aside','toc',el('h3','','这篇写了什么'))
+  toc.tabIndex=0; toc.setAttribute('aria-label','文章目录')
   const links=headings.map((h,i)=>{
     h.id ||= `part-${i+1}`
     const a=link('',`${location.hash.split('?')[0]}?section=${encodeURIComponent(h.id)}`,'toc-link')
     a.style.paddingInlineStart=`${Math.min((Number(h.dataset.outlineDepth||1)-1)*8,24)}px`
     a.append(el('span','toc-number',`${h.dataset.outlineNumber||''} `),el('span','toc-label',h.dataset.outlineLabel||h.textContent||''))
+    a.title=a.textContent.trim()
     a.onclick=e=>{e.preventDefault(); history.replaceState(null,'',a.href); h.scrollIntoView(); toc.classList.remove('open')}
     return a
   })
