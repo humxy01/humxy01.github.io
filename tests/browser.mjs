@@ -635,11 +635,48 @@ try {
   await page.locator('.reader .prose h4').waitFor()
   await page.waitForFunction(()=>Math.abs(document.querySelector('.reader .prose h4').getBoundingClientRect().top)<180)
   assert.ok(await page.locator('.toc a').nth(3).evaluate(a=>a.classList.contains('active')))
+  const outline=page.locator('.reader .toc')
+  const fold=page.getByRole('button',{name:'折叠多级标题'})
+  assert.equal(await page.getByRole('button',{name:'隐藏大纲'}).count(),1)
+  assert.equal(await fold.count(),1)
+  assert.equal(await outline.locator('.toc-disclosure').count(),5)
+  assert.equal(await fold.getAttribute('aria-pressed'),'false')
+  await fold.click()
+  assert.equal(await outline.locator('.toc-item:visible').count(),1)
+  assert.equal(await fold.getAttribute('aria-pressed'),'true')
+  assert.equal((await outline.locator('.toc-link.active').textContent()).trim(),'1. Centos7 更换yum源')
+  assert.ok(await page.locator('.reader .prose h4').isVisible(),'Folding the outline must not hide article headings')
+  await outline.locator('.toc-disclosure').first().press('Enter')
+  assert.equal(await outline.locator('.toc-item:visible').count(),2)
+  assert.equal(await outline.locator('.toc-disclosure').first().getAttribute('aria-expanded'),'true')
+  assert.equal((await outline.locator('.toc-link.active').textContent()).trim(),'1.1 下一步')
+  await outline.locator('.toc-disclosure').first().click()
+  assert.equal(await fold.getAttribute('aria-pressed'),'true')
+  await fold.click()
+  assert.equal(await outline.locator('.toc-item:visible').count(),6)
+  const visibleSection=await page.evaluate(()=>{
+    const headings=[...document.querySelectorAll('.reader .prose h1,.reader .prose h2,.reader .prose h3,.reader .prose h4,.reader .prose h5,.reader .prose h6')]
+    const current=Math.max(0,headings.findLastIndex(h=>h.getBoundingClientRect().top<155))
+    return document.querySelectorAll('.toc-link')[current].textContent.trim()
+  })
+  assert.equal((await outline.locator('.toc-link.active').textContent()).trim(),visibleSection)
+  await fold.click()
+  await page.getByRole('button',{name:'隐藏大纲'}).click()
+  assert.equal(await outline.isVisible(),false)
+  assert.equal(await page.locator('.reader.solo').count(),0)
+  assert.equal(await page.getByRole('button',{name:'显示大纲'}).getAttribute('aria-expanded'),'false')
+  assert.ok(await page.locator('.reading').evaluate(el=>Math.abs((el.getBoundingClientRect().left+el.getBoundingClientRect().right)/2-document.documentElement.clientWidth/2)<1))
+  await page.getByRole('button',{name:'显示大纲'}).press('Enter')
+  assert.ok(await outline.isVisible())
+  assert.equal(await outline.locator('.toc-item:visible').count(),1,'Restoring the outline preserves its fold state')
+  assert.equal(await page.locator('.toc-trigger').getAttribute('aria-expanded'),'true')
+  assert.equal(await page.locator('.toc-trigger').isVisible(),false)
+  await fold.click()
   const readerLayout=()=>page.evaluate(()=>{
     const toc=document.querySelector('.reader .toc')
     const reading=document.querySelector('.reading').getBoundingClientRect()
     const tocRect=toc.getBoundingClientRect()
-    const link=toc.querySelector('.toc-link:last-child')
+    const link=toc.querySelector('.toc-item:last-child .toc-link')
     const label=link.querySelector('.toc-label')
     return {
       reading:reading.width,
@@ -661,7 +698,7 @@ try {
       labelScrollWidth:label.scrollWidth,
       overflow:getComputedStyle(label).textOverflow,
       whiteSpace:getComputedStyle(label).whiteSpace,
-      shortHeight:toc.querySelector('.toc-link:first-of-type .toc-label').getBoundingClientRect().height,
+      shortHeight:toc.querySelector('.toc-item .toc-label').getBoundingClientRect().height,
       activeLine:getComputedStyle(toc.querySelector('.toc-link.active'),'::before').width
     }
   })
@@ -673,7 +710,7 @@ try {
   assert.equal(roomy.activeLine,'2px')
   assert.ok(roomy.shortHeight<=roomy.labelLineHeight*1.2,'Ordinary titles should fit without wrapping')
   assert.ok(roomy.labelHeight<=roomy.labelLineHeight*1.2,'Long TOC titles must stay on one line')
-  assert.ok(roomy.labelScrollWidth>roomy.labelWidth,'Long TOC titles must be clipped')
+  assert.ok(roomy.labelScrollWidth>roomy.labelWidth,'Long TOC titles must be clipped: '+JSON.stringify(roomy))
   assert.equal(roomy.overflow,'ellipsis')
   assert.equal(roomy.whiteSpace,'nowrap')
   assert.equal(await page.locator('.toc a').last().getAttribute('title'),`1.1.1.1.1.1 ${longTitle}`)
@@ -694,6 +731,18 @@ try {
       assert.ok(layout.pageWidth<=layout.pageRight+1,JSON.stringify(layout))
       await page.locator('.toc a').nth(3).click()
       assert.equal(await page.locator('.toc.open').count(),0)
+      assert.equal(await page.locator('.toc-trigger').getAttribute('aria-expanded'),'false')
+      if(width===390) {
+        await page.locator('.toc-trigger').click()
+        assert.equal(await page.locator('.toc-trigger').getAttribute('aria-expanded'),'true')
+        await page.getByRole('button',{name:'隐藏大纲'}).click()
+        assert.equal(await page.locator('.toc').isVisible(),false)
+        assert.equal(await page.locator('.toc-trigger').getAttribute('aria-expanded'),'false')
+        await page.locator('.toc-trigger').click()
+        assert.ok(await page.locator('.toc.open').isVisible())
+        assert.equal(await page.locator('.toc-trigger').getAttribute('aria-expanded'),'true')
+        await page.locator('.toc-trigger').click()
+      }
     } else {
       assert.ok(await page.locator('.toc').isVisible())
       const layout=await readerLayout()
@@ -718,6 +767,21 @@ try {
     Math.abs(wideEssay.tocRight-wideEssay.pageRight)<=1,JSON.stringify(wideEssay))
   assert.equal(await page.locator('.progress').evaluate(p=>getComputedStyle(p).top),'0px')
   await page.getByRole('button',{name:'标准宽度'}).click()
+  const flatEntry=fixture('flat-outline','2026-06-02')
+  const plainEntry=fixture('plain-document','2026-06-03')
+  pagesDocs.set(flatEntry.path,['## 第一步','正文','## 第二步','正文'].join(String.fromCharCode(10)))
+  pagesDocs.set(plainEntry.path,'只有正文，没有 Markdown 标题。')
+  index.documents=[flatEntry,plainEntry]
+  await readGo('#/docs/flat-outline');await page.reload();await page.locator('.reader .toc').waitFor()
+  assert.equal(await page.getByRole('button',{name:'隐藏大纲'}).count(),1)
+  assert.equal(await page.getByRole('button',{name:'折叠多级标题'}).count(),0)
+  assert.equal(await page.locator('.toc-disclosure').count(),0)
+  await page.getByRole('button',{name:'隐藏大纲'}).click()
+  await page.getByRole('button',{name:'显示大纲'}).click()
+  assert.ok(await page.locator('.toc').isVisible())
+  await readGo('#/docs/plain-document');await page.locator('.reader.solo').waitFor()
+  assert.equal(await page.locator('.reader .toc, .reader .toc-trigger').count(),0)
+  pagesDocs.delete(flatEntry.path);pagesDocs.delete(plainEntry.path)
   index.documents=[{...legacyEntry,preview:undefined}]
   await readGo('#/');await page.reload();await page.locator('.feed .card').waitFor()
   assert.equal(await page.locator('.feed .card p').innerText(),'目录 《容器学习》','Old indexes must display safely')
