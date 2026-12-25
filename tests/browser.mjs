@@ -635,15 +635,48 @@ try {
   await page.locator('.reader .prose h4').waitFor()
   await page.waitForFunction(()=>Math.abs(document.querySelector('.reader .prose h4').getBoundingClientRect().top)<180)
   assert.ok(await page.locator('.toc a').nth(3).evaluate(a=>a.classList.contains('active')))
+  const readerLayout=()=>page.evaluate(()=>{
+    const toc=document.querySelector('.reader .toc')
+    const label=toc.querySelector('.toc-link:last-child .toc-label')
+    return {
+      reading:document.querySelector('.reading').getBoundingClientRect().width,
+      tocWidth:toc.getBoundingClientRect().width,
+      direction:getComputedStyle(toc).direction,
+      labelDirection:getComputedStyle(label).direction,
+      scrollbar:getComputedStyle(toc).scrollbarWidth,
+      labelHeight:label.getBoundingClientRect().height,
+      labelLineHeight:parseFloat(getComputedStyle(label).lineHeight),
+      shortHeight:toc.querySelector('.toc-link:first-of-type .toc-label').getBoundingClientRect().height,
+      activeLine:getComputedStyle(toc.querySelector('.toc-link.active'),'::before').width
+    }
+  })
+  const roomy=await readerLayout()
+  assert.ok(roomy.reading>600 && roomy.tocWidth>=280,JSON.stringify(roomy))
+  assert.equal(roomy.direction,'rtl','TOC native scrollbar must sit to the left')
+  assert.equal(roomy.labelDirection,'ltr','Headings and numbers must read left to right')
+  assert.equal(roomy.scrollbar,'thin')
+  assert.equal(roomy.activeLine,'2px')
+  assert.ok(roomy.shortHeight<=roomy.labelLineHeight*1.2,'Ordinary titles should fit without wrapping')
+  assert.ok(roomy.labelHeight>roomy.labelLineHeight*2,'Exceptionally long titles must wrap instead of truncating')
+  await page.setViewportSize({width:1280,height:420});await fit()
+  assert.ok(await page.locator('.toc').evaluate(toc=>{
+    toc.scrollTop=60
+    return toc.scrollHeight>toc.clientHeight && toc.scrollTop>0
+  }),'The left-side scrollbar must remain scrollable')
   for(const width of [320,390,899,900,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     if(width<=899) {
       await page.locator('.toc-trigger').click()
       assert.ok(await page.locator('.toc').isVisible())
+      assert.equal((await readerLayout()).direction,'rtl')
       await fit()
       await page.locator('.toc a').nth(3).click()
       assert.equal(await page.locator('.toc.open').count(),0)
-    } else assert.ok(await page.locator('.toc').isVisible())
+    } else {
+      assert.ok(await page.locator('.toc').isVisible())
+      const layout=await readerLayout()
+      assert.ok(layout.reading>510 && layout.tocWidth>=190,JSON.stringify(layout))
+    }
   }
   index.documents=[{...legacyEntry,preview:undefined}]
   await readGo('#/');await page.reload();await page.locator('.feed .card').waitFor()

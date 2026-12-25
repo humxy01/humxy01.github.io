@@ -59,7 +59,7 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
   const links=headings.map((h,i)=>{
     h.id ||= `part-${i+1}`
     const a=link('',`${location.hash.split('?')[0]}?section=${encodeURIComponent(h.id)}`,'toc-link')
-    a.style.paddingInlineStart=`${Math.min((Number(h.dataset.outlineDepth||1)-1)*8,32)}px`
+    a.style.paddingInlineStart=`${Math.min((Number(h.dataset.outlineDepth||1)-1)*8,24)}px`
     a.append(el('span','toc-number',`${h.dataset.outlineNumber||''} `),el('span','toc-label',h.dataset.outlineLabel||h.textContent||''))
     a.onclick=e=>{e.preventDefault(); history.replaceState(null,'',a.href); h.scrollIntoView(); toc.classList.remove('open')}
     return a
