@@ -643,7 +643,10 @@ try {
     const label=link.querySelector('.toc-label')
     return {
       reading:reading.width,
+      readingLeft:reading.left,
+      centerOffset:Math.abs((reading.left+reading.right)/2-document.documentElement.clientWidth/2),
       gap:tocRect.left-reading.right,
+      tocLeft:tocRect.left,
       tocWidth:tocRect.width,
       tocRight:tocRect.right,
       linkRight:link.getBoundingClientRect().right,
@@ -663,7 +666,7 @@ try {
     }
   })
   const roomy=await readerLayout()
-  assert.ok(roomy.reading>600 && roomy.tocWidth>=280,JSON.stringify(roomy))
+  assert.ok(roomy.reading>600 && roomy.tocWidth>=190 && roomy.centerOffset<=1,JSON.stringify(roomy))
   assert.equal(roomy.direction,'ltr','The TOC scrollbar belongs on the right edge')
   assert.equal(roomy.labelDirection,'ltr','Headings and numbers must read left to right')
   assert.equal(roomy.scrollbar,'thin')
@@ -679,7 +682,7 @@ try {
   assert.ok(await page.locator('.toc').evaluate(toc=>toc.scrollHeight>toc.clientHeight),'The TOC should scroll independently')
   await page.locator('.toc').focus();await page.keyboard.press('End')
   await page.waitForFunction(()=>document.querySelector('.toc').scrollTop>0)
-  for(const width of [320,390,899,900,1280,1680]) {
+  for(const width of [320,390,899,900,980,981,1150,1280,1434,1680]) {
     await page.setViewportSize({width,height:850});await fit()
     if(width<=899) {
       await page.locator('.toc-trigger').click()
@@ -694,10 +697,12 @@ try {
     } else {
       assert.ok(await page.locator('.toc').isVisible())
       const layout=await readerLayout()
-      assert.ok(layout.reading>510 && layout.tocWidth>=190,JSON.stringify(layout))
+      assert.ok(layout.reading>540 && layout.tocWidth>=190,JSON.stringify(layout))
+      assert.ok(width>=1280 ? layout.centerOffset<=1 : layout.centerOffset<85,
+        'Center the article when space permits and retain its width otherwise: '+JSON.stringify(layout))
       assert.ok(Math.abs(layout.tocRight-layout.pageRight)<=1,'The TOC scrollbar must sit beside the page scrollbar: '+JSON.stringify(layout))
       assert.ok(Math.abs(layout.gap-(width<=980?24:28))<=1,JSON.stringify(layout))
-      assert.ok(layout.linkRight<=layout.tocRight && layout.linkRight<=layout.tocRight-layout.tocWidth+Math.min(290,Math.max(190,width*.23))+1,
+      assert.ok(layout.linkRight<=layout.tocRight-8 && layout.linkRight<=layout.tocLeft+Math.min(290,Math.max(190,width*.23))+1,
         'TOC text must stay in its narrow column: '+JSON.stringify(layout))
       assert.ok(layout.labelHeight<=layout.labelLineHeight*1.2 && layout.labelScrollWidth>layout.labelWidth,JSON.stringify(layout))
       assert.ok(layout.pageWidth<=layout.pageRight+1,'No horizontal page overflow: '+JSON.stringify(layout))
@@ -709,7 +714,8 @@ try {
   const normalEssay=await readerLayout()
   await page.getByRole('button',{name:'加宽'}).click()
   const wideEssay=await readerLayout()
-  assert.ok(wideEssay.reading>normalEssay.reading && Math.abs(wideEssay.tocRight-wideEssay.pageRight)<=1,JSON.stringify(wideEssay))
+  assert.ok(wideEssay.reading>normalEssay.reading && wideEssay.centerOffset<=1 &&
+    Math.abs(wideEssay.tocRight-wideEssay.pageRight)<=1,JSON.stringify(wideEssay))
   assert.equal(await page.locator('.progress').evaluate(p=>getComputedStyle(p).top),'0px')
   await page.getByRole('button',{name:'标准宽度'}).click()
   index.documents=[{...legacyEntry,preview:undefined}]
