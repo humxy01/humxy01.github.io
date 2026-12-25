@@ -1,5 +1,3 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160">
-<defs><filter id="t"><feTurbulence type="fractalNoise" baseFrequency=".45" numOctaves="3" stitchTiles="stitch"/></filter></defs>
-<path fill="#e9f1f4" d="M0 0h160v160H0z"/><circle cx="101" cy="51" r="22" fill="#d29d78"/>
-<path d="M0 90Q30 41 50 65T96 74Q126 54 160 70V160H0" fill="#bcd9de"/><path d="M0 72Q32 61 78 91L160 115V160H0" fill="#7daab5"/><path d="M0 107Q65 108 109 84T160 77V160H0" fill="#4b8290"/><path fill="#f8e9db" d="M62 97q67 6 33 15t22 29l-40 10q-31-32 2-39t-17-15"/><path d="M0 96q40-6 80 40l45 24H0" fill="#25556a"/><path d="M31 44q5-1 7 4 3-7 9-7m-1-9q4 0 6 3 2-5 7-5" fill="none" stroke="#25404c" stroke-width="1.8" stroke-linecap="round"/>
-<path filter="url(#t)" opacity=".26" d="M0 0h160v160H0z"/></svg>
+<path fill="#eeeae7" d="M0 0h160v160H0z"/><circle cx="101" cy="51" r="22" fill="#b99ca8"/>
+<path d="M0 90Q30 41 50 65T96 74Q126 54 160 70V160H0" fill="#d9d0d2"/><path d="M0 72Q32 61 78 91L160 115V160H0" fill="#aea1a6"/><path d="M0 107Q65 108 109 84T160 77V160H0" fill="#806f77"/><path fill="#eee7e5" d="M62 97q67 6 33 15t22 29l-40 10q-31-32 2-39t-17-15"/><path d="M0 96q40-6 80 40l45 24H0" fill="#584951"/><path d="M31 44q5-1 7 4 3-7 9-7m-1-9q4 0 6 3 2-5 7-5" fill="none" stroke="#4f4349" stroke-width="1.8" stroke-linecap="round"/></svg>
