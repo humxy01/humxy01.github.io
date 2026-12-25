@@ -142,7 +142,9 @@ try {
       text:contrast('--ink','--bg'),muted:contrast('--muted','--bg'),link:contrast('--green','--bg'),
       textOnPaper:contrast('--ink','--paper'),mutedOnPaper:contrast('--muted','--paper'),linkOnPaper:contrast('--green','--paper'),
       button:contrast('--on-strong','--strong'),control:contrast('--control-line','--paper'),
-      pattern:getComputedStyle(document.body,'::before').backgroundImage
+      bodyImage:getComputedStyle(document.body).backgroundImage,
+      headerImage:getComputedStyle(document.querySelector('#bar')).backgroundImage,
+      surfaceImage:getComputedStyle(document.querySelector('.sheet')).backgroundImage
     }
   })
   const assertTheme=async(mode,background)=>{
@@ -154,12 +156,14 @@ try {
     assert.equal(theme.surface,theme.expectedSurface)
     assert.ok([theme.text,theme.muted,theme.link,theme.textOnPaper,theme.mutedOnPaper,theme.linkOnPaper,theme.button].every(value=>value>=4.5),JSON.stringify(theme))
     assert.ok(theme.control>=3,JSON.stringify(theme))
-    assert.match(theme.pattern,/radial-gradient/)
+    assert.equal(theme.bodyImage,'none')
+    assert.equal(theme.headerImage,'none')
+    assert.equal(theme.surfaceImage,'none')
   }
   await page.emulateMedia({colorScheme:'light'})
   await page.evaluate(()=>localStorage.setItem('paper-theme','light'))
   await page.reload();await page.locator('.home').waitFor()
-  await assertTheme('light','#eaf1f4')
+  await assertTheme('light','#f1f5f6')
   await page.getByRole('button',{name:'切换深色'}).click()
   await assertTheme('dark','#17252d')
   await page.reload();await page.locator('.home').waitFor()
@@ -173,7 +177,7 @@ try {
   await assertTheme('dark','#17252d')
   await page.emulateMedia({colorScheme:'light'})
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
-  await assertTheme('light','#eaf1f4')
+  await assertTheme('light','#f1f5f6')
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
