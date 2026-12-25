@@ -121,6 +121,59 @@ try {
   assert.match(await page.locator('.archive-panel').innerText(),/还没有已发布文档/)
   assert.equal(await page.locator('.archive-panel h2, .archive-year, .archive-month').count(),0)
   assert.doesNotMatch(await page.locator('.archive-panel').innerText(),/年度文档|月度文档/)
+  const themeColors=()=>page.evaluate(()=>{
+    const style=getComputedStyle(document.documentElement)
+    const color=name=>style.getPropertyValue(name).trim()
+    const rgb=name=>`rgb(${[1,3,5].map(i=>parseInt(color(name).slice(i,i+2),16)).join(', ')})`
+    const luminance=value=>{
+      const channels=[1,3,5].map(i=>parseInt(value.slice(i,i+2),16)/255)
+      return channels.map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+        .reduce((sum,v,i)=>sum+v*[.2126,.7152,.0722][i],0)
+    }
+    const contrast=(a,b)=>{
+      const [low,high]=[luminance(color(a)),luminance(color(b))].sort((x,y)=>x-y)
+      return (high+.05)/(low+.05)
+    }
+    return {
+      mode:document.documentElement.dataset.theme,background:color('--bg'),
+      actualBackground:getComputedStyle(document.body).backgroundColor,expectedBackground:rgb('--bg'),
+      actualInk:getComputedStyle(document.body).color,expectedInk:rgb('--ink'),
+      surface:getComputedStyle(document.querySelector('.sheet')).backgroundColor,expectedSurface:rgb('--paper'),
+      text:contrast('--ink','--bg'),muted:contrast('--muted','--bg'),link:contrast('--green','--bg'),
+      textOnPaper:contrast('--ink','--paper'),mutedOnPaper:contrast('--muted','--paper'),linkOnPaper:contrast('--green','--paper'),
+      button:contrast('--on-strong','--strong'),control:contrast('--control-line','--paper'),
+      pattern:getComputedStyle(document.body,'::before').backgroundImage
+    }
+  })
+  const assertTheme=async(mode,background)=>{
+    await page.waitForFunction(bg=>getComputedStyle(document.body).backgroundColor===`rgb(${[1,3,5].map(i=>parseInt(bg.slice(i,i+2),16)).join(', ')})`,background)
+    const theme=await themeColors()
+    assert.equal(theme.mode,mode);assert.equal(theme.background,background)
+    assert.equal(theme.actualBackground,theme.expectedBackground)
+    assert.equal(theme.actualInk,theme.expectedInk)
+    assert.equal(theme.surface,theme.expectedSurface)
+    assert.ok([theme.text,theme.muted,theme.link,theme.textOnPaper,theme.mutedOnPaper,theme.linkOnPaper,theme.button].every(value=>value>=4.5),JSON.stringify(theme))
+    assert.ok(theme.control>=3,JSON.stringify(theme))
+    assert.match(theme.pattern,/radial-gradient/)
+  }
+  await page.emulateMedia({colorScheme:'light'})
+  await page.evaluate(()=>localStorage.setItem('paper-theme','light'))
+  await page.reload();await page.locator('.home').waitFor()
+  await assertTheme('light','#eaf1f4')
+  await page.getByRole('button',{name:'切换深色'}).click()
+  await assertTheme('dark','#17252d')
+  await page.reload();await page.locator('.home').waitFor()
+  await assertTheme('dark','#17252d')
+  await page.emulateMedia({colorScheme:'dark'})
+  await readGo('#/settings');await page.locator('.manage').waitFor()
+  await page.getByRole('button',{name:'跟随系统'}).click()
+  assert.equal(await page.evaluate(()=>localStorage.getItem('paper-theme')),'system')
+  await page.reload();await page.locator('.manage').waitFor()
+  assert.equal(await page.evaluate(()=>localStorage.getItem('paper-theme')),'system')
+  await assertTheme('dark','#17252d')
+  await page.emulateMedia({colorScheme:'light'})
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
+  await assertTheme('light','#eaf1f4')
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
