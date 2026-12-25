@@ -3,7 +3,7 @@
   --wash:#f2f0ef; --line:#d9d4d4; --control-line:#80797e; --code:#f1eeed; --accent:#f1ecec; --shadow:rgba(34,28,35,.09);
   --strong:#71344a; --strong-hover:#592537; --on-strong:#ffffff;
   --dialog-shadow:rgba(28,23,27,.25); --scrim:rgba(30,24,28,.52);
-  --serif:'Noto Serif SC','Songti SC',SimSun,serif;
+  --serif:'Kaiti SC',STKaiti,KaiTi,'Noto Serif SC','Songti SC',SimSun,serif;
   --sans:system-ui,'PingFang SC','Microsoft Yahei','Noto Sans CJK SC',sans-serif;
   --mono:ui-monospace,'SFMono-Regular',Consolas,'Liberation Mono',monospace;
   --edge:clamp(22px,5vw,74px);
