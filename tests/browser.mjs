@@ -1200,6 +1200,15 @@ try {
   await listPage.locator('.article-next').click();await listPage.locator('.article-previous').waitFor()
   assert.equal(await listPage.locator('.article-previous strong').innerText(),'分页笔记 52')
   assert.equal(await listPage.locator('.article-next strong').innerText(),'分页笔记 50')
+  const neighborStyle=await listPage.locator('.article-neighbors').evaluate(nav=>{
+    const previous=nav.querySelector('.article-previous'),next=nav.querySelector('.article-next')
+    return {background:getComputedStyle(previous).backgroundColor,border:getComputedStyle(next).borderTopWidth,
+      icons:[previous.querySelectorAll('svg').length,next.querySelectorAll('svg').length],
+      gap:next.getBoundingClientRect().left-previous.getBoundingClientRect().right}
+  })
+  assert.equal(neighborStyle.background,'rgba(0, 0, 0, 0)','Adjacent links should be unboxed like 全部文档')
+  assert.equal(neighborStyle.border,'0px')
+  assert.deepEqual(neighborStyle.icons,[1,1]);assert.ok(neighborStyle.gap>0)
   await listPage.goto(base+'#/docs/paged-01');await listPage.waitForFunction(()=>document.querySelector('.reading h1')?.textContent==='分页笔记 01')
   assert.equal(await listPage.locator('.article-next').count(),0)
   await listPage.goto(base+'#/docs/paged-51?category=%E7%94%B2');await listPage.waitForFunction(()=>document.querySelector('.reading h1')?.textContent==='分页笔记 51')

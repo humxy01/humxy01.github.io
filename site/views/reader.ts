@@ -1,6 +1,6 @@
-import { ArrowLeft, ChevronRight, EyeOff, List, ListCollapse, Pencil, Trash2, MoveHorizontal } from 'lucide'
+import { ArrowLeft, ArrowRight, ChevronRight, EyeOff, List, ListCollapse, Pencil, Trash2, MoveHorizontal } from 'lucide'
 import { config } from '../config'
-import { button,date,el,link,missing,toast,tool,type Page } from '../components/ui'
+import { button,date,el,icon,link,missing,toast,tool,type Page } from '../components/ui'
 import { api } from '../services/auth'
 import { about,articles,imageResolver,load,pendingAttachments,submit } from '../services/repository'
 import { fromEntry } from '../services/drafts'
@@ -61,8 +61,9 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
         const other=neighbors[index+offset]
         if(!other)return
         const href=`#/docs/${encodeURIComponent(other.slug)}${fromCategory?'?category='+encodeURIComponent(category):''}`
-        const a=link('',href,'article-neighbor '+cls)
-        a.append(el('span','muted',label),el('strong','',other.title))
+        const a=link('',href,'ink article-neighbor '+cls)
+        a.append(el('span','',label),el('strong','',other.title))
+        if(offset<0)a.prepend(icon(ArrowLeft,16));else a.append(icon(ArrowRight,16))
         adjacent.append(a)
       }
       neighbor(-1,'上一篇','article-previous');neighbor(1,'下一篇','article-next')
