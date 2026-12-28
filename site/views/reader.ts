@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ChevronRight, EyeOff, List, ListCollapse, Pencil, Trash2, MoveHorizontal } from 'lucide'
+import { ArrowLeft, ChevronRight, EyeOff, List, ListCollapse, MoveHorizontal, MoveLeft, MoveRight, Pencil, Trash2 } from 'lucide'
 import { config } from '../config'
 import { button,date,el,icon,link,missing,toast,tool,type Page } from '../components/ui'
 import { api } from '../services/auth'
@@ -64,7 +64,7 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
         const a=link('',href,'ink article-neighbor '+cls)
         a.title=other.title
         a.append(el('span','neighbor-copy',el('small','neighbor-label',label),el('strong','neighbor-title',other.title)))
-        if(offset<0)a.prepend(icon(ArrowLeft,16));else a.append(icon(ArrowRight,16))
+        if(offset<0)a.prepend(icon(MoveLeft,24));else a.append(icon(MoveRight,24))
         adjacent.append(a)
       }
       neighbor(-1,'上一篇','article-previous');neighbor(1,'下一篇','article-next')

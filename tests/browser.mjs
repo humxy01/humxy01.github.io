@@ -1215,19 +1215,24 @@ try {
     const previous=nav.querySelector('.article-previous'),next=nav.querySelector('.article-next')
     return {background:getComputedStyle(previous).backgroundColor,border:getComputedStyle(next).borderTopWidth,
       icons:[previous.querySelectorAll('svg').length,next.querySelectorAll('svg').length],
+      arrows:[previous,next].map(a=>({width:a.querySelector('svg').getBoundingClientRect().width,
+        longShaft:Boolean(a.querySelector('svg path[d="M2 12H22"]'))})),
       gap:next.getBoundingClientRect().left-previous.getBoundingClientRect().right}
   })
   assert.equal(neighborStyle.background,'rgba(0, 0, 0, 0)','Adjacent links should be unboxed like 全部文档')
   assert.equal(neighborStyle.border,'0px')
   assert.deepEqual(neighborStyle.icons,[1,1]);assert.ok(neighborStyle.gap>0)
+  assert.deepEqual(neighborStyle.arrows,[{width:24,longShaft:true},{width:24,longShaft:true}])
   for(const side of ['previous','next']) {
     const hierarchy=await listPage.locator(`.article-${side}`).evaluate(a=>{
       const label=a.querySelector('.neighbor-label'),title=a.querySelector('.neighbor-title')
       return {label:label.textContent,title:title.textContent,above:label.getBoundingClientRect().bottom<=title.getBoundingClientRect().top,
-        smaller:parseFloat(getComputedStyle(label).fontSize)<parseFloat(getComputedStyle(title).fontSize),fullTitle:a.title}
+        smaller:parseFloat(getComputedStyle(label).fontSize)<parseFloat(getComputedStyle(title).fontSize),
+        font:getComputedStyle(title).fontFamily,slant:getComputedStyle(title).fontStyle,fullTitle:a.title}
     })
     assert.equal(hierarchy.label,side==='previous'?'上一篇':'下一篇')
     assert.ok(hierarchy.above&&hierarchy.smaller,'Direction label sits above the larger title')
+    assert.ok(hierarchy.font.includes('Kaiti SC')&&hierarchy.slant.startsWith('oblique'),'Neighbor title uses a subtly slanted serif font')
     assert.equal(hierarchy.fullTitle,hierarchy.title)
   }
   await listPage.goto(base+'#/docs/paged-01');await listPage.waitForFunction(()=>document.querySelector('.reading h1')?.textContent==='分页笔记 01')
