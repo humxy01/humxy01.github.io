@@ -150,7 +150,7 @@ try {
       actualInk:getComputedStyle(document.body).color,expectedInk:rgb('--ink'),
       surface:getComputedStyle(document.querySelector('.sheet')).backgroundColor,expectedSurface:rgb('--paper'),
       header:getComputedStyle(document.querySelector('#bar')).backgroundColor,
-      cardRadius:getComputedStyle(document.querySelector('.sheet')).borderRadius,
+      cardRadius:getComputedStyle(document.querySelector('.sheet:not(.ruled)')).borderRadius,
       buttonRadius:document.querySelector('.btn') ? getComputedStyle(document.querySelector('.btn')).borderRadius : null,
       toolRadius:getComputedStyle(document.querySelector('#bar .tool')).borderRadius,
       text:contrast('--ink','--bg'),muted:contrast('--muted','--bg'),link:contrast('--green','--bg'),
@@ -159,10 +159,19 @@ try {
       bodyImage:getComputedStyle(document.body).backgroundImage,
       headerImage:getComputedStyle(document.querySelector('#bar')).backgroundImage,
       surfaceImage:getComputedStyle(document.querySelector('.sheet')).backgroundImage,
-      decorationImages:['.ruled','.profile'].flatMap(selector=>{
-        const element=document.querySelector(selector)
-        return element?['', '::before', '::after'].map(pseudo=>getComputedStyle(element,pseudo).backgroundImage):[]
-      })
+      grid:{
+        image:getComputedStyle(document.body,'::before').backgroundImage,
+        size:getComputedStyle(document.body,'::before').backgroundSize,
+        opacity:getComputedStyle(document.body,'::before').opacity,
+        pointerEvents:getComputedStyle(document.body,'::before').pointerEvents,
+        zIndex:getComputedStyle(document.body,'::before').zIndex,
+        rect:getComputedStyle(document.body,'::before').inset
+      },
+      ruled:document.querySelector('.ruled') ? {
+        lines:getComputedStyle(document.querySelector('.ruled'),'::before').backgroundImage,
+        clip:getComputedStyle(document.querySelector('.ruled'),'::after').backgroundImage
+      } : null,
+      tape:document.querySelector('.profile') ? getComputedStyle(document.querySelector('.profile'),'::before').backgroundImage : null
     }
   })
   const assertTheme=async(mode,background)=>{
@@ -172,35 +181,48 @@ try {
     assert.equal(theme.actualBackground,theme.expectedBackground)
     assert.equal(theme.actualInk,theme.expectedInk)
     assert.equal(theme.surface,theme.expectedSurface)
-    assert.equal(theme.header,theme.expectedSurface)
-    assert.equal(theme.cardRadius,'20px');assert.equal(theme.toolRadius,'50%')
-    if(theme.buttonRadius!==null)assert.equal(theme.buttonRadius,'999px')
+    assert.equal(theme.header,theme.expectedBackground)
+    assert.equal(theme.cardRadius,'16px 11px 17px 10px / 10px 18px 12px 16px')
+    assert.equal(theme.toolRadius,'50%')
+    if(theme.buttonRadius!==null)assert.equal(theme.buttonRadius,'13px 9px 14px / 9px 14px 8px 13px')
     assert.ok([theme.text,theme.muted,theme.link,theme.textOnPaper,theme.mutedOnPaper,theme.linkOnPaper,theme.button].every(value=>value>=4.5),JSON.stringify(theme))
     assert.ok(theme.control>=3,JSON.stringify(theme))
-    assert.equal(theme.bodyImage,'none')
-    assert.equal(theme.headerImage,'none')
-    assert.equal(theme.surfaceImage,'none')
-    assert.ok(theme.decorationImages.every(image=>image==='none'),JSON.stringify(theme))
+    for(const image of [theme.bodyImage,theme.headerImage,theme.surfaceImage])assert.match(image,/(?:\/notes\/paper\.svg|data:image\/svg\+xml)/)
+    assert.equal((theme.grid.image.match(/linear-gradient\(/g)||[]).length,2)
+    assert.equal(theme.grid.size,'28px 28px, 28px 28px')
+    assert.equal(theme.grid.opacity,'0.23')
+    assert.equal(theme.grid.pointerEvents,'none')
+    assert.equal(theme.grid.zIndex,'-1')
+    assert.equal(theme.grid.rect,'0px')
+    if(theme.ruled){assert.match(theme.ruled.lines,/repeating-linear-gradient\(/);assert.match(theme.ruled.clip,/linear-gradient\(/)}
+    if(theme.tape)assert.match(theme.tape,/repeating-linear-gradient\(/)
   }
   await page.emulateMedia({colorScheme:'light'})
   await page.evaluate(()=>localStorage.setItem('paper-theme','light'))
   await page.reload();await page.locator('.home').waitFor()
-  await assertTheme('light','#f2f5fa')
-  assert.equal(await page.locator('.ruled .btn').evaluate(button=>getComputedStyle(button).borderRadius),'999px')
+  await assertTheme('light','#f6f3e9')
+  assert.equal(await page.locator('.ruled .btn').evaluate(button=>getComputedStyle(button).borderRadius),'13px 9px 14px / 9px 14px 8px 13px')
+  assert.match(await page.evaluate(async()=>{
+    const image=getComputedStyle(document.body).backgroundImage
+    const url=image.slice(5,-2)
+    if(url.startsWith('data:'))return decodeURIComponent(url)
+    const response=await fetch(url)
+    return response.ok ? response.text() : ''
+  }),/opacity=['"]\.09['"]/)
   await page.getByRole('button',{name:'切换深色'}).click()
-  await assertTheme('dark','#121a2b')
+  await assertTheme('dark','#232520')
   await page.reload();await page.locator('.home').waitFor()
-  await assertTheme('dark','#121a2b')
+  await assertTheme('dark','#232520')
   await page.emulateMedia({colorScheme:'dark'})
   await readGo('#/settings');await page.locator('.manage').waitFor()
   await page.getByRole('button',{name:'跟随系统'}).click()
   assert.equal(await page.evaluate(()=>localStorage.getItem('paper-theme')),'system')
   await page.reload();await page.locator('.manage').waitFor()
   assert.equal(await page.evaluate(()=>localStorage.getItem('paper-theme')),'system')
-  await assertTheme('dark','#121a2b')
+  await assertTheme('dark','#232520')
   await page.emulateMedia({colorScheme:'light'})
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
-  await assertTheme('light','#f2f5fa')
+  await assertTheme('light','#f6f3e9')
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
@@ -227,7 +249,7 @@ try {
     assert.deepEqual(await page.evaluate(()=>[
       getComputedStyle(document.querySelector('.search-dialog')).borderRadius,
       getComputedStyle(document.querySelector('#modal-search')).borderRadius
-    ]),['22px','12px'])
+    ]),['18px 13px 21px 15px / 15px 20px 13px 19px','8px 11px 7px 9px'])
     assert.equal(await searchInput.getAttribute('placeholder'),'请输入关键字')
     assert.equal(await page.locator('#search-toggle').getAttribute('aria-expanded'),'true')
     assert.match(await page.locator('.search-results').innerText(),/输入关键字/)
@@ -801,7 +823,7 @@ try {
   assert.equal(roomy.labelDirection,'ltr','Headings and numbers must read left to right')
   assert.equal(roomy.scrollbar,'thin')
   assert.equal(roomy.activeBackground,roomy.expectedActiveBackground)
-  assert.equal(roomy.activeRadius,'9px')
+  assert.equal(roomy.activeRadius,'5px 8px 6px 7px')
   assert.ok(roomy.shortHeight<=roomy.labelLineHeight*1.2,'Ordinary titles should fit without wrapping')
   assert.ok(roomy.labelHeight<=roomy.labelLineHeight*1.2,'Long TOC titles must stay on one line')
   assert.ok(roomy.labelScrollWidth>roomy.labelWidth,'Long TOC titles must be clipped: '+JSON.stringify(roomy))
@@ -941,7 +963,7 @@ try {
   await categoryPage.route('**/*',serve)
   const categoryFit=async()=>assert.ok(await categoryPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),categoryPage.url())
   await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-tile').first().waitFor()
-  assert.equal(await categoryPage.locator('.category-tile').first().evaluate(tile=>getComputedStyle(tile).borderRadius),'20px')
+  assert.equal(await categoryPage.locator('.category-tile').first().evaluate(tile=>getComputedStyle(tile).borderRadius),'16px 11px 17px 10px / 10px 18px 12px 16px')
   assert.equal(await categoryPage.locator('.mode').innerText(),'当前为阅读模式')
   assert.equal(await categoryPage.locator('#bar nav a[href="#/categories"]').getAttribute('aria-current'),'page')
   assert.deepEqual(new Set(await categoryPage.locator('.category-entry strong').allTextContents()),new Set([toolCategory,writingCategory,emptyCategory]))
@@ -1020,7 +1042,7 @@ try {
   await categoryPage.setViewportSize({width:320,height:850});await categoryFit()
   const categoryField=categoryPage.locator('input[aria-label="新分类名称"]')
   assert.ok(await categoryField.isVisible(),'Authors must be able to create categories on phones')
-  assert.equal(await categoryField.evaluate(input=>getComputedStyle(input).borderRadius),'12px')
+  assert.equal(await categoryField.evaluate(input=>getComputedStyle(input).borderRadius),'8px 11px 7px 9px')
   await categoryField.fill(' / ');await categoryPage.getByRole('button',{name:'创建分类'}).click()
   assert.match(await categoryPage.locator('.categories-page [role="alert"]').innerText(),/不能包含/)
   await categoryField.fill(toolCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()

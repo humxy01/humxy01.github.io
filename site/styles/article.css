@@ -31,7 +31,7 @@
 .prose blockquote {
   margin: 1.3em 0;
   border-inline-start: 3px solid var(--green);
-  border-radius: 12px;
+  border-radius: 5px 9px 6px 7px;
   padding: .25em 1.1em;
   background: var(--wash);
 }
@@ -62,7 +62,7 @@
   border: solid var(--paper);
   border-width: 0 .12em .12em 0;
 }
-.prose .table-scroll { margin: 1.5em 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; }
+.prose .table-scroll { margin: 1.5em 0; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px 11px 7px 10px; }
 .prose table { border-collapse: collapse; width: 100%; font-size: .93em; line-height: 1.55; overflow-wrap: normal; }
 .prose :is(th,td) { padding: .65em 1em; text-align: left; vertical-align: top; }
 .prose th { background: var(--wash); white-space: nowrap; }
@@ -80,29 +80,29 @@
 .prose .code-block {
   margin: 1.45em 0;
   overflow: hidden;
-  border-radius: 16px;
-  background: #202942;
-  color: #f2f5ff;
+  border-radius: 9px 12px 8px 11px;
+  background: #29332f;
+  color: #ecf3ef;
   font: .875rem/1.65 var(--mono);
   overflow-wrap: normal;
 }
 html[data-theme=dark] .prose .code-block { outline: 1px solid var(--line); }
-.prose .code-bar { display: flex; align-items: center; gap: .25rem; padding: .15rem .4rem .15rem .95rem; background: #303c5a; font-size: .8rem; }
-.prose .code-bar > span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #c8ceff; }
-.prose .terminal .code-bar > span::before { content: '>_ '; color: #ffd5a4; }
+.prose .code-bar { display: flex; align-items: center; gap: .25rem; padding: .15rem .4rem .15rem .95rem; background: #ffffff0c; font-size: .8rem; }
+.prose .code-bar > span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #bbe6d1; }
+.prose .terminal .code-bar > span::before { content: '>_ '; color: #ffbd80; }
 .prose .code-bar button, .article-lightbox button {
   flex: none;
   padding: .4rem .6rem;
   min-height: 2.4rem;
   cursor: pointer;
-  border-radius: 9px;
+  border-radius: 5px 7px 4px 6px;
   border: none;
   background: none;
   color: inherit;
   font: inherit;
 }
-.prose .code-bar button:hover, .article-lightbox button:hover { background: #46557c; }
-.prose .code-bar button:disabled { cursor: default; color: #b3c2d9; }
+.prose .code-bar button:hover, .article-lightbox button:hover { background: #ffffff1c; }
+.prose .code-bar button:disabled { cursor: default; color: #bbe6d1; }
 .prose pre:not([hidden]) {
   display: flex;
   align-items: flex-start;
@@ -114,17 +114,17 @@ html[data-theme=dark] .prose .code-block { outline: 1px solid var(--line); }
   font: inherit;
 }
 .prose pre.folded { max-height: 18em; overflow: hidden; }
-.prose .line-numbers { text-align: right; color: #b3c2d9; user-select: none; margin-right: 1.3em; }
+.prose .line-numbers { text-align: right; color: #a1b5af; user-select: none; margin-right: 1.3em; }
 .prose pre code { flex: none; font: inherit; color: inherit; }
-.prose :is(.hljs-keyword,.hljs-selector-tag,.hljs-tag,.hljs-literal) { color: #d2c3ff; }
-.prose :is(.hljs-string,.hljs-addition,.hljs-regexp,.hljs-meta) { color: #ffd5a4; }
-.prose :is(.hljs-title,.hljs-built_in,.hljs-type,.hljs-attr,.hljs-attribute) { color: #a8e0eb; }
-.prose :is(.hljs-number,.hljs-variable,.hljs-symbol) { color: #c6d6ff; }
-.prose .hljs-strong { color: #ffc0b6; font-weight: bold; }
-.prose .hljs-comment { color: #b3c2d9; font-style: italic; }
+.prose :is(.hljs-keyword,.hljs-selector-tag,.hljs-tag,.hljs-literal) { color: #ffbc82; }
+.prose :is(.hljs-string,.hljs-addition,.hljs-regexp,.hljs-meta) { color: #9fe2b9; }
+.prose :is(.hljs-title,.hljs-built_in,.hljs-type,.hljs-attr,.hljs-attribute) { color: #9ddaff; }
+.prose :is(.hljs-number,.hljs-variable,.hljs-symbol) { color: #e0bcff; }
+.prose .hljs-strong { color: #ffa1a1; font-weight: bold; }
+.prose .hljs-comment { color: #aec0bd; font-style: italic; }
 
 .prose .zoom-image { display: inline-block; max-width: 100%; padding: 0; border: none; background: none; cursor: zoom-in; }
-.prose img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 12px; }
+.prose img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 7px 10px 6px 8px; }
 .prose figure { margin: 1.6em 0; text-align: center; }
 .prose figcaption { margin-top: .6em; color: var(--muted); font-size: .88em; line-height: 1.5; }
 .prose figure img { box-sizing: border-box; border: 1px solid var(--line); }
