@@ -161,14 +161,7 @@ try {
       bodyImage:getComputedStyle(document.body).backgroundImage,
       headerImage:getComputedStyle(document.querySelector('#bar')).backgroundImage,
       surfaceImage:getComputedStyle(document.querySelector('.sheet')).backgroundImage,
-      grid:{
-        image:getComputedStyle(document.body,'::before').backgroundImage,
-        size:getComputedStyle(document.body,'::before').backgroundSize,
-        opacity:getComputedStyle(document.body,'::before').opacity,
-        pointerEvents:getComputedStyle(document.body,'::before').pointerEvents,
-        zIndex:getComputedStyle(document.body,'::before').zIndex,
-        rect:getComputedStyle(document.body,'::before').inset
-      },
+      gridImage:getComputedStyle(document.body,'::before').backgroundImage,
       ruled:document.querySelector('.ruled') ? {
         lines:getComputedStyle(document.querySelector('.ruled'),'::before').backgroundImage,
         clip:getComputedStyle(document.querySelector('.ruled'),'::after').backgroundImage
@@ -189,23 +182,20 @@ try {
     if(theme.buttonRadius!==null)assert.equal(theme.buttonRadius,'13px 9px 14px / 9px 14px 8px 13px')
     assert.ok([theme.text,theme.muted,theme.link,theme.textOnPaper,theme.mutedOnPaper,theme.linkOnPaper,theme.button].every(value=>value>=4.5),JSON.stringify(theme))
     assert.ok(theme.control>=3,JSON.stringify(theme))
-    for(const image of [theme.bodyImage,theme.headerImage,theme.surfaceImage])assert.match(image,/(?:\/notes\/paper\.svg|data:image\/svg\+xml)/)
-    assert.equal((theme.grid.image.match(/linear-gradient\(/g)||[]).length,2)
-    assert.equal(theme.grid.size,'28px 28px, 28px 28px')
-    assert.equal(theme.grid.opacity,'0.23')
-    assert.equal(theme.grid.pointerEvents,'none')
-    assert.equal(theme.grid.zIndex,'-1')
-    assert.equal(theme.grid.rect,'0px')
+    assert.equal(theme.bodyImage,'none')
+    assert.equal(theme.headerImage,'none')
+    assert.equal(theme.gridImage,'none')
+    assert.match(theme.surfaceImage,/(?:\/notes\/paper\.svg|data:image\/svg\+xml)/)
     if(theme.ruled){assert.match(theme.ruled.lines,/repeating-linear-gradient\(/);assert.match(theme.ruled.clip,/linear-gradient\(/)}
     if(theme.tape)assert.match(theme.tape,/repeating-linear-gradient\(/)
   }
   await page.emulateMedia({colorScheme:'light'})
   await page.evaluate(()=>localStorage.setItem('paper-theme','light'))
   await page.reload();await page.locator('.home').waitFor()
-  await assertTheme('light','#f6f3e9')
+  await assertTheme('light','#f8f6ee')
   assert.equal(await page.locator('.ruled .btn').evaluate(button=>getComputedStyle(button).borderRadius),'13px 9px 14px / 9px 14px 8px 13px')
   assert.match(await page.evaluate(async()=>{
-    const image=getComputedStyle(document.body).backgroundImage
+    const image=getComputedStyle(document.querySelector('.sheet')).backgroundImage
     const url=image.slice(5,-2)
     if(url.startsWith('data:'))return decodeURIComponent(url)
     const response=await fetch(url)
@@ -224,7 +214,7 @@ try {
   await assertTheme('dark','#232520')
   await page.emulateMedia({colorScheme:'light'})
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
-  await assertTheme('light','#f6f3e9')
+  await assertTheme('light','#f8f6ee')
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
@@ -252,13 +242,19 @@ try {
     assert.deepEqual(await page.evaluate(()=>[
       getComputedStyle(document.querySelector('.search-dialog')).borderRadius,
       getComputedStyle(document.querySelector('#modal-search')).borderRadius,
-      getComputedStyle(document.querySelector('.search-line')).borderTopRightRadius
-    ]),['16px','8px 11px 7px 9px','14px'])
+      getComputedStyle(document.querySelector('.search-line')).borderTopRightRadius,
+      getComputedStyle(document.querySelector('.search-line')).borderBottomRightRadius,
+      getComputedStyle(document.querySelector('.search-line')).marginLeft
+    ]),['16px','8px 11px 7px 9px','12px','8px','2px'])
     assert.match(await page.locator('.search-line').evaluate(line=>getComputedStyle(line).boxShadow),/2px inset/)
     assert.equal(await searchInput.getAttribute('placeholder'),'请输入关键字')
     assert.equal(await page.locator('#search-toggle').getAttribute('aria-expanded'),'true')
     assert.match(await page.locator('.search-results').innerText(),/输入关键字/)
     await searchInput.fill('Git')
+    assert.ok(await searchInput.evaluate(()=>[...document.styleSheets].some(sheet=>[...sheet.cssRules].some(rule=>
+      rule.selectorText?.includes('::-webkit-search-cancel-button') && rule.style.display==='none'
+    ))),'Keep search semantics while hiding the native clear button')
+    assert.equal(await page.getByRole('button',{name:'关闭搜索'}).count(),1)
     assert.equal(new URL(page.url()).hash,'#/settings','Search must not open a separate page')
     assert.equal(await page.locator('#bar input[type=search]').count(),0)
     await fit()
