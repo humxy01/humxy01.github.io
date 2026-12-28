@@ -118,6 +118,9 @@ await page.route('**/*',serve)
 const go=async hash=>{await page.goto(authorBase+hash)}
 const readGo=async hash=>{await page.goto(base+hash)}
 const fit=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),page.url())
+const noNativeAutocomplete=async target=>assert.deepEqual(await target.locator('input,textarea,form').evaluateAll(
+  controls=>controls.filter(control=>control.getAttribute('autocomplete')!=='off').map(control=>control.outerHTML)
+),[],'All fields and forms must disable browser history suggestions')
 try {
   await readGo('#/');await page.waitForSelector('.home')
   assert.equal(await page.locator('.mode').innerText(),'当前为阅读模式')
@@ -218,6 +221,8 @@ try {
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
+    assert.equal(await page.locator('.documents input[type=search]').getAttribute('autocomplete'),'off')
+    await noNativeAutocomplete(page)
     await readGo('#/categories');await page.waitForSelector('.categories-page');await fit()
   }
   await go('#/');await page.waitForSelector('.home');await page.waitForFunction(()=>document.querySelector('.avatar')?.textContent==='R')
@@ -248,6 +253,8 @@ try {
     ]),['16px','8px 11px 7px 9px','12px','8px','2px'])
     assert.match(await page.locator('.search-line').evaluate(line=>getComputedStyle(line).boxShadow),/2px inset/)
     assert.equal(await searchInput.getAttribute('placeholder'),'请输入关键字')
+    assert.equal(await searchInput.getAttribute('autocomplete'),'off')
+    await noNativeAutocomplete(page)
     assert.equal(await page.locator('#search-toggle').getAttribute('aria-expanded'),'true')
     assert.match(await page.locator('.search-results').innerText(),/输入关键字/)
     await searchInput.fill('Git')
@@ -301,6 +308,8 @@ try {
   await page.evaluate(other=>localStorage.removeItem(other),otherTokenKey)
   // fill() bypasses clipboard events and would miss a blocked paste.
   const pat=page.locator('input[type=password]')
+  assert.equal(await pat.getAttribute('autocomplete'),'off')
+  await noNativeAutocomplete(page)
   await page.context().grantPermissions(['clipboard-write'],{origin:new URL(base).origin})
   let submitted
   for(const width of [320,1280]) {
@@ -368,8 +377,10 @@ try {
     await go('#/docs');await page.locator('#import-toggle').click()
     await page.locator('.import-option').nth(item.index).click()
     assert.equal(await page.locator('.import-dialog input[type=file]').getAttribute('accept'),'.'+item.extension)
+    await noNativeAutocomplete(page)
     await page.locator('.import-dialog input[type=file]').setInputFiles({name:item.name,mimeType:'application/octet-stream',buffer:item.contents})
     await page.waitForSelector('.editor')
+    await noNativeAutocomplete(page)
     assert.match(await page.locator('.work textarea').inputValue(),new RegExp(item.body))
     assert.equal(await page.locator('.title').inputValue(),item.title)
     await page.locator('.import-dialog').waitFor({state:'detached'})
@@ -1039,6 +1050,8 @@ try {
   await categoryPage.getByRole('button',{name:'验证并保存',exact:true}).click()
   await categoryPage.locator('a[href="#/drafts"]').waitFor()
   await categoryPage.goto(authorBase+'#/categories');await categoryPage.locator('.category-form').waitFor()
+  assert.equal(await categoryPage.locator('.category-form').getAttribute('autocomplete'),'off')
+  await noNativeAutocomplete(categoryPage)
   assert.equal(await categoryPage.locator('.mode').innerText(),'当前为作者模式')
   await categoryPage.setViewportSize({width:320,height:850});await categoryFit()
   const categoryField=categoryPage.locator('input[aria-label="新分类名称"]')

@@ -4,6 +4,7 @@ export type Child = Node|string
 export function el<K extends keyof HTMLElementTagNameMap>(tag:K, cls='', ...children:Child[]) {
   const n=document.createElement(tag)
   n.className=cls
+  if(tag==='input'||tag==='textarea'||tag==='form') n.setAttribute('autocomplete','off')
   n.append(...children)
   return n
 }
