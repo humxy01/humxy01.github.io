@@ -8,6 +8,7 @@ import { articles, categories, imageResolver } from '../services/repository'
 import { search } from '../services/search'
 import { documentTrail } from '../shared/categories'
 import { cleanLegacyPreview } from '../shared/documents'
+import { pagination,pageSizes } from '../shared/pagination'
 import { kinds,type Entry } from '../types'
 
 function mark(text:string,q:string) {
@@ -193,7 +194,8 @@ export function documents(params:URLSearchParams):Page {
   const node=el('section','documents',title)
   const query=input('搜标题、命令，或者一行报错…',params.get('q')||'','search'); query.maxLength=180
   const filters=el('div','filters row')
-  const results=el('div','results')
+  const results=el('div','results'), pager=el('div','document-pagination')
+  pager.setAttribute('role','navigation');pager.setAttribute('aria-label','文档分页')
   const form=el('div','filterBox',el('label','lookup',icon(Search,21),query),filters)
   const options=(values:string[])=>Object.fromEntries([...new Set(values.filter(Boolean))].sort().map(x=>[x,x]))
   function select(name:string,placeholder:string,values:Record<string,string>) {
@@ -208,20 +210,67 @@ export function documents(params:URLSearchParams):Page {
   }
   select('category','全部分类',options(categories()))
   select('tag','全部标签',options(all.flatMap(e=>e.tags))); select('sort','最近更新',{words:'字数最多'})
-  filters.append(button('清空筛选',()=>{params=new URLSearchParams(); query.value=''; filters.querySelectorAll('select').forEach(s=>s.value=''); update('q','')},'ink'))
+  filters.append(button('清空筛选',()=>{
+    const size=params.get('size')
+    params=new URLSearchParams(size?{size}:undefined)
+    query.value=''; filters.querySelectorAll('select').forEach(s=>s.value=''); update('q','')
+  },'ink'))
   function update(name:string,value:string) {
     if(value) params.set(name,value); else params.delete(name)
+    params.delete('page')
     history.replaceState(null,'',`#/docs${params.size?'?'+params:''}`)
     draw()
   }
   function draw() {
     const q=params.get('q')?.trim()||''
-    const hits=search(all,params)
-    results.replaceChildren(...hits.map(h=>card(h.entry,images.src,q,h.snippet)))
+    const hits=search(all,params), state=pagination(hits.length,params)
+    params=state.params
+    const current=`#/docs${params.size?'?'+params:''}`
+    if(location.hash!==current) history.replaceState(null,'',current)
+    results.replaceChildren(...hits.slice(state.start,state.end).map(h=>card(h.entry,images.src,q,h.snippet)))
     if(!hits.length) results.append(all.length?el('p','sheet empty','没翻到这篇，换个关键词或清空筛选试试。'):empty())
+    const size=el('select');size.setAttribute('aria-label','每页篇数')
+    for(const value of pageSizes)size.add(new Option(String(value),String(value)))
+    size.value=String(state.size)
+    size.onchange=()=>{
+      const next=new URLSearchParams(params);next.delete('page')
+      if(size.value==='10')next.delete('size');else next.set('size',size.value)
+      location.hash=`#/docs${next.size?'?'+next:''}`
+    }
+    const status=el('small','muted page-status',`${hits.length?`显示 ${state.start+1}–${state.end} 篇 · `:''}共 ${hits.length} 篇${state.pages>1?` · 第 ${state.page}/${state.pages} 页`:''}`)
+    status.setAttribute('aria-live','polite')
+    pager.replaceChildren(el('div','row page-info',el('label','row page-size','每页',size,'篇'),status))
+    if(state.pages<=1)return
+    const href=(page:number)=>{
+      const next=new URLSearchParams(params)
+      if(page===1)next.delete('page');else next.set('page',String(page))
+      return `#/docs${next.size?'?'+next:''}`
+    }
+    const controls=el('div','row page-controls')
+    const previous=button('上一页',()=>{location.hash=href(state.page-1)},'btn')
+    previous.disabled=state.page===1;controls.append(previous)
+    const first=Math.max(1,Math.min(state.page-2,state.pages-4))
+    for(let number=first;number<=Math.min(first+4,state.pages);number++) {
+      const page=button(String(number),()=>{location.hash=href(number)},'page-number')
+      page.setAttribute('aria-label',`第 ${number} 页`)
+      if(number===state.page)page.setAttribute('aria-current','page')
+      controls.append(page)
+    }
+    const next=button('下一页',()=>{location.hash=href(state.page+1)},'btn')
+    next.disabled=state.page===state.pages;controls.append(next)
+    const field=input('页码','','number');field.min='1';field.max=String(state.pages);field.step='1';field.required=true
+    const jump=el('form','row page-jump',el('label','row','跳至',field,'页'))
+    const submit=el('button','btn','跳转');submit.type='submit';jump.append(submit)
+    jump.onsubmit=event=>{
+      event.preventDefault()
+      const page=Number(field.value)
+      if(!Number.isSafeInteger(page)||page<1||page>state.pages) {field.reportValidity();return}
+      location.hash=href(page)
+    }
+    pager.append(controls,jump)
   }
   query.oninput=()=>update('q',query.value.trim())
   if(all.length>500) node.append(el('p','muted','已有 500 多篇笔记，检索变慢时可考虑 FlexSearch。'))
-  node.append(form,results); draw()
+  node.append(form,results,pager); draw()
   return {node,dispose:()=>{closeImport(false);images.release()}}
 }

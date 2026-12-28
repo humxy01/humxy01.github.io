@@ -7,6 +7,7 @@ import { fromEntry } from '../services/drafts'
 import { moveDraft } from '../services/trash'
 import { parse } from '../shared/documents'
 import { categoryKey } from '../shared/categories'
+import { search } from '../services/search'
 import type { Entry } from '../types'
 import { sticker } from './shelf'
 import { renderMarkdown } from '../services/markdown'
@@ -49,7 +50,26 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
     if(category) byline.append(' · ',link(category,`#/categories/${encodeURIComponent(category)}`,'ink'))
     article.append(meta,el('h1','',title),byline)
   } else if (!/^#\s/.test(text)) article.append(el('h1','',title))
-  article.append(prose); node.append(article)
+  article.append(prose)
+  if(entry&&!isAbout) {
+    const neighbors=search(articles(),new URLSearchParams(fromCategory?{category}:undefined)).map(hit=>hit.entry)
+    const index=neighbors.findIndex(item=>item.path===entry.path)
+    if(index>=0&&neighbors.length>1) {
+      const adjacent=el('div','article-neighbors')
+      adjacent.setAttribute('role','navigation');adjacent.setAttribute('aria-label','相邻文档')
+      function neighbor(offset:number,label:string,cls:string) {
+        const other=neighbors[index+offset]
+        if(!other)return
+        const href=`#/docs/${encodeURIComponent(other.slug)}${fromCategory?'?category='+encodeURIComponent(category):''}`
+        const a=link('',href,'article-neighbor '+cls)
+        a.append(el('span','muted',label),el('strong','',other.title))
+        adjacent.append(a)
+      }
+      neighbor(-1,'上一篇','article-previous');neighbor(1,'下一篇','article-next')
+      article.append(adjacent)
+    }
+  }
+  node.append(article)
   const readingDoc=Boolean(entry&&!isAbout)
   const progress=el('progress','progress'); progress.max=1
   if(readingDoc) {
