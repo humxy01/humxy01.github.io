@@ -130,6 +130,8 @@ try {
   assert.match(await page.locator('.categories-page .empty').innerText(),/还没有分类/)
   assert.equal(await page.locator('.categories-page input[aria-label="新分类名称"]').count(),0)
   assert.equal(await page.locator('#bar nav a[href="#/categories"]').getAttribute('aria-current'),'page')
+  await readGo('#/about');await page.locator('.reading .prose').waitFor()
+  await page.waitForFunction(()=>document.title==='关于 · 闲散笔记')
   await readGo('#/');await page.locator('.home').waitFor()
   const themeColors=()=>page.evaluate(()=>{
     const style=getComputedStyle(document.documentElement)
@@ -238,6 +240,7 @@ try {
     await page.setViewportSize({width,height:850})
     for(const [hash,selector] of [['#/','.home'],['#/about','.prose'],['#/docs','.documents'],['#/categories','.categories-page'],['#/settings','.manage']]) {
       await go(hash);await page.waitForSelector(selector);await fit()
+      if(hash==='#/about')await page.waitForFunction(()=>document.title==='关于 · 闲散笔记')
       assert.equal(await page.locator('[href="#/new"]').count(),0)
       assert.equal(await page.locator('#import-toggle').count(),0)
       assert.equal(await page.locator('#bar input[type=search]').count(),0)
@@ -248,8 +251,10 @@ try {
     assert.ok(await searchInput.isVisible())
     assert.deepEqual(await page.evaluate(()=>[
       getComputedStyle(document.querySelector('.search-dialog')).borderRadius,
-      getComputedStyle(document.querySelector('#modal-search')).borderRadius
-    ]),['18px 13px 21px 15px / 15px 20px 13px 19px','8px 11px 7px 9px'])
+      getComputedStyle(document.querySelector('#modal-search')).borderRadius,
+      getComputedStyle(document.querySelector('.search-line')).borderTopRightRadius
+    ]),['16px','8px 11px 7px 9px','14px'])
+    assert.match(await page.locator('.search-line').evaluate(line=>getComputedStyle(line).boxShadow),/2px inset/)
     assert.equal(await searchInput.getAttribute('placeholder'),'请输入关键字')
     assert.equal(await page.locator('#search-toggle').getAttribute('aria-expanded'),'true')
     assert.match(await page.locator('.search-results').innerText(),/输入关键字/)

@@ -144,7 +144,7 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
   window.addEventListener('scroll',update,{passive:true})
   requestAnimationFrame(()=>{
     if(!node.isConnected) return
-    document.title=title+' · '+config.site.title
+    document.title=(isAbout?'关于':title)+' · '+config.site.title
     headings.find(h=>h.id===params.get('section'))?.scrollIntoView(); update()
   })
   return {node,dispose(){window.removeEventListener('scroll',update);mobile.removeEventListener('change',onBreakpoint);images.release()}}
