@@ -62,7 +62,8 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
         if(!other)return
         const href=`#/docs/${encodeURIComponent(other.slug)}${fromCategory?'?category='+encodeURIComponent(category):''}`
         const a=link('',href,'ink article-neighbor '+cls)
-        a.append(el('span','',label),el('strong','',other.title))
+        a.title=other.title
+        a.append(el('span','neighbor-copy',el('small','neighbor-label',label),el('strong','neighbor-title',other.title)))
         if(offset<0)a.prepend(icon(ArrowLeft,16));else a.append(icon(ArrowRight,16))
         adjacent.append(a)
       }

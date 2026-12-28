@@ -1128,6 +1128,13 @@ try {
   assert.equal(await listPage.locator('.results .card').count(),10)
   assert.equal(await listPage.locator('.results .card h2').first().innerText(),'分页笔记 52')
   assert.match(await listPage.locator('.page-status').innerText(),/显示 1–10 篇 · 共 52 篇 · 第 1\/6 页/)
+  const pagerStyle=await listPage.locator('.document-pagination').evaluate(pager=>({
+    background:getComputedStyle(pager).backgroundColor,border:getComputedStyle(pager).borderTopWidth,
+    padding:getComputedStyle(pager).paddingTop,first:pager.querySelector('.page-info')?.firstElementChild?.className
+  }))
+  assert.equal(pagerStyle.background,'rgba(0, 0, 0, 0)','Pagination has no surrounding card')
+  assert.equal(pagerStyle.border,'0px');assert.equal(pagerStyle.padding,'0px')
+  assert.match(pagerStyle.first,/page-status/)
   assert.equal(await listPage.locator('.page-number[aria-current=page]').innerText(),'1')
   assert.ok(await listPage.getByRole('button',{name:'上一页'}).isDisabled())
   await noNativeAutocomplete(listPage)
@@ -1189,6 +1196,10 @@ try {
   for(const width of [320,390,768,1280]) {
     await listPage.setViewportSize({width,height:850})
     assert.ok(await listPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Pager overflows at ${width}px`)
+    const alignment=await listPage.locator('.page-info').evaluate(info=>({
+      right:info.getBoundingClientRect().right,sizeRight:info.querySelector('.page-size').getBoundingClientRect().right
+    }))
+    assert.ok(Math.abs(alignment.right-alignment.sizeRight)<1,`Page-size setting is not right-aligned at ${width}px`)
   }
   await listPage.goto(base+'#/docs/paged-52');await listPage.locator('.article-neighbors').waitFor()
   for(const width of [320,390,768,1280]) {
@@ -1209,6 +1220,16 @@ try {
   assert.equal(neighborStyle.background,'rgba(0, 0, 0, 0)','Adjacent links should be unboxed like 全部文档')
   assert.equal(neighborStyle.border,'0px')
   assert.deepEqual(neighborStyle.icons,[1,1]);assert.ok(neighborStyle.gap>0)
+  for(const side of ['previous','next']) {
+    const hierarchy=await listPage.locator(`.article-${side}`).evaluate(a=>{
+      const label=a.querySelector('.neighbor-label'),title=a.querySelector('.neighbor-title')
+      return {label:label.textContent,title:title.textContent,above:label.getBoundingClientRect().bottom<=title.getBoundingClientRect().top,
+        smaller:parseFloat(getComputedStyle(label).fontSize)<parseFloat(getComputedStyle(title).fontSize),fullTitle:a.title}
+    })
+    assert.equal(hierarchy.label,side==='previous'?'上一篇':'下一篇')
+    assert.ok(hierarchy.above&&hierarchy.smaller,'Direction label sits above the larger title')
+    assert.equal(hierarchy.fullTitle,hierarchy.title)
+  }
   await listPage.goto(base+'#/docs/paged-01');await listPage.waitForFunction(()=>document.querySelector('.reading h1')?.textContent==='分页笔记 01')
   assert.equal(await listPage.locator('.article-next').count(),0)
   await listPage.goto(base+'#/docs/paged-51?category=%E7%94%B2');await listPage.waitForFunction(()=>document.querySelector('.reading h1')?.textContent==='分页笔记 51')
@@ -1241,8 +1262,23 @@ try {
   await rootPaged.locator('.results .card').last().click();await rootPaged.locator('.article-previous').waitFor()
   assert.equal(await rootPaged.locator('.article-previous').getAttribute('href'),'#/docs/paged-02')
   assert.equal(await rootPaged.locator('.article-next').count(),0)
+  const longNeighborTitle='这是一篇需要在相邻文档导航里截断显示的很长很长的笔记标题'.repeat(3)
+  index.documents=[pagedEntries[1],{...pagedEntries[0],title:longNeighborTitle}]
+  await rootPaged.goto('https://root-fixture.github.io/#/docs/paged-02');await rootPaged.reload();await rootPaged.locator('.article-next').waitFor()
+  for(const width of [320,1280]) {
+    await rootPaged.setViewportSize({width,height:850})
+    const truncated=await rootPaged.locator('.article-next').evaluate(a=>{
+      const title=a.querySelector('.neighbor-title'),style=getComputedStyle(title)
+      return {fullTitle:a.title,text:title.textContent,ellipsis:style.textOverflow,nowrap:style.whiteSpace,
+        clipped:title.scrollWidth>title.clientWidth,overflows:document.documentElement.scrollWidth>innerWidth}
+    })
+    assert.equal(truncated.fullTitle,longNeighborTitle);assert.equal(truncated.text,longNeighborTitle)
+    assert.equal(truncated.ellipsis,'ellipsis');assert.equal(truncated.nowrap,'nowrap')
+    assert.ok(truncated.clipped,`Long adjacent title is not truncated at ${width}px`)
+    assert.ok(!truncated.overflows,`Long adjacent title overflows at ${width}px`)
+  }
   index.documents=[pagedEntries[0]]
-  await rootPaged.reload();await rootPaged.locator('.reader').waitFor()
+  await rootPaged.goto('https://root-fixture.github.io/#/docs/paged-01');await rootPaged.reload();await rootPaged.locator('.reader').waitFor()
   assert.equal(await rootPaged.locator('.article-neighbors').count(),0,'A single article has no adjacent links')
   index.documents=[]
   await rootPaged.goto('https://root-fixture.github.io/#/docs?page=7&size=20');await rootPaged.reload();await rootPaged.locator('.documents').waitFor()

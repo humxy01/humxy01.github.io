@@ -239,7 +239,7 @@ export function documents(params:URLSearchParams):Page {
     }
     const status=el('small','muted page-status',`${hits.length?`显示 ${state.start+1}–${state.end} 篇 · `:''}共 ${hits.length} 篇${state.pages>1?` · 第 ${state.page}/${state.pages} 页`:''}`)
     status.setAttribute('aria-live','polite')
-    pager.replaceChildren(el('div','row page-info',el('label','row page-size','每页',size,'篇'),status))
+    pager.replaceChildren(el('div','row page-info',status,el('label','row page-size','每页',size,'篇')))
     if(state.pages<=1)return
     const href=(page:number)=>{
       const next=new URLSearchParams(params)
