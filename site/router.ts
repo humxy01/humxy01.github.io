@@ -5,12 +5,13 @@ import {importFile} from './services/drafts'
 import {button,el,failure,link,message,missing,toast,type Page} from './components/ui'
 import {navbar} from './components/navbar'
 import {home,documents} from './views/shelf'
+import {categoryList,categoryDetail} from './views/categories'
 import {read} from './views/reader'
 import {choose,edit,editor} from './views/editor'
 import {settings,draftList,trash} from './views/manage'
 
 type View=(query:URLSearchParams)=>Page|Promise<Page>
-const views:Record<string,View>={home,documents,about:q=>read('',q,true)}
+const views:Record<string,View>={home,documents,categories:categoryList,about:q=>read('',q,true)}
 const main=document.querySelector('main')!
 let page:Page|undefined, last='',active='',version=0
 async function route() {
@@ -26,17 +27,20 @@ async function route() {
   const [route,query]=hash.split('?'), params=new URLSearchParams(query)
   const tab=config.nav.find(n=>n.route===route)
   const [key,id]=route.slice(2).split('/')
-  active=tab?.key || (key==='edit-about'?'about':key==='settings'?key:'documents')
+  active=tab?.key || (key==='edit-about'?'about':key==='categories'||key==='settings'?key:'documents')
   navbar(active,true)
   let result:Page
   try {
     if(tab && Object.hasOwn(views,tab.key)) result=await views[tab.key](params)
+    else if(key==='categories'&&id&&route.split('/').length===3) {
+      try {result=categoryDetail(decodeURIComponent(id))} catch {result=missing()}
+    }
     else if(key==='docs'&&id) result=await read(decodeURIComponent(id),params)
     else if(!authorEntry && ['new','drafts','edit','edit-about','trash'].includes(key)) result=missing()
     else if(key==='settings') result=await settings()
     else if(route==='#/drafts') result=await draftList()
     else if(!api()&&['new','drafts','edit','edit-about','trash'].includes(key)) result=await settings()
-    else if(key==='new')result=choose()
+    else if(key==='new')result=await choose(params)
     else if(key==='edit'||key==='edit-about')result=await edit(id,key==='edit-about')
     else if(key==='drafts'&&id)result=await editor(id)
     else if(key==='trash') result=trash()
@@ -46,7 +50,8 @@ async function route() {
   }
   if(seq!==version){result.dispose?.();return}
   page?.dispose?.();page=result;last=hash
-  document.title=tab?`${tab.label} · ${config.site.title}`:config.site.title
+  document.title=result.node.classList.contains('category-detail')?`${result.node.querySelector('h1')?.textContent} · ${config.site.title}`:
+    tab?`${tab.label} · ${config.site.title}`:config.site.title
   main.replaceChildren(result.node)
   if(offline)main.prepend(el('p','warning row','索引暂时无法更新，仅显示本地内容。',button('重试',()=>location.reload(),'ink')))
   scrollTo(0,0)

@@ -32,9 +32,11 @@ describe('search', () => {
   })
 
   it('intersects all selected filters with the query', () => {
-    const filters = { type: 'walkthrough', category: '工具', tag: '版本管理', q: 'Git' }
+    const filters = { category: '工具', tag: '版本管理', q: 'Git' }
     expect(find(filters).map(hit => hit.entry)).toEqual([older])
     for (const field of Object.keys(filters)) expect(find({ ...filters, [field]: 'other' })).toEqual([])
+    expect(search([{...older,category:'Dev'}],new URLSearchParams({category:'dev'}))).toHaveLength(1)
+    expect(find({...filters,type:'walkthrough'}).map(hit=>hit.entry)).toEqual([older])
   })
 
   it('hides deleted entries, sorts descending and leaves its input alone', () => {

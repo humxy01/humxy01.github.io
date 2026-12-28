@@ -1,4 +1,5 @@
-import type { Snapshot, Entry, Draft, Delta, Attachment } from '../types'
+import type { Snapshot, Entry, Draft, Delta, Attachment, CategoryJob } from '../types'
+import { categoryKey, categoryNames } from '../shared/categories'
 import { authorEntry,config,github,ready,url } from '../config'
 import { api } from './auth'
 import * as store from './storage'
@@ -44,8 +45,21 @@ const empty:Snapshot = {version:1,sourceCommit:'',generatedAt:'',documents:[]}
 let snapshot = empty
 let list = new Map<string,Entry>()
 let overlays:Delta[] = []
+let categoryQueue:CategoryJob[] = []
 export let offline = false
 export const articles = (deleted=false) => [...list.values()].filter(e=>e.path!==config.aboutPath && Boolean(e.deleted)===deleted).sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated))
+export const categories = () => categoryNames(snapshot.categories ?? [],articles().map(e=>e.category),categoryQueue.map(job=>job.name))
+export const pendingCategories = () => [...categoryQueue]
+export async function createCategory(name:string) {
+  const job=await store.queueCategory(name)
+  categoryQueue=await store.categoryJobs()
+  const client=api()
+  if(!client) throw new Error('分类已保存在本地，请先恢复令牌后重试。')
+  const result=await client.addCategory(job.name)
+  await store.confirmCategory(job.name,result.commit)
+  categoryQueue=await store.categoryJobs()
+  return result.name
+}
 export const about = () => list.get(config.aboutPath)
 export function pendingAttachments(path:string) {
   const found = new Map<string,Attachment>()
@@ -101,10 +115,21 @@ export async function sync() {
   const result = await merge(snapshot,changes,authorEntry ? included : undefined)
   list = result.entries
   overlays = result.active
+  const jobs = authorEntry ? await store.categoryJobs().catch(()=>[]) : []
+  const retiredCategories:string[] = []
+  if (fresh) {
+    const deployed = new Set((snapshot.categories ?? []).map(categoryKey))
+    for (const job of jobs) if (deployed.has(categoryKey(job.name)) ||
+      (job.commit && snapshot.sourceCommit && (job.commit===snapshot.sourceCommit ||
+        await included!(job.commit,snapshot.sourceCommit).catch(()=>false)))) {
+      retiredCategories.push(categoryKey(job.name))
+    }
+  }
+  categoryQueue = jobs.filter(job=>!retiredCategories.includes(categoryKey(job.name)))
   if (authorEntry) {
     const pending = await store.drafts().catch(()=>[])
     for (const draft of pending) if (draft.move?.commit) list.delete(draft.move.source)
-    if (fresh) await store.acceptSnapshot(snapshot,result.retired,checked?.sourceCommit).catch(()=>{offline=true})
+    if (fresh) await store.acceptSnapshot(snapshot,result.retired,checked?.sourceCommit,retiredCategories).catch(()=>{offline=true})
     if (client) {
       for (const branch of await store.pendingCleanup().catch(()=>[])) {
         try { await client.removeStage(branch); await store.dropCleanup(branch) } catch { /* Retry next sync. */ }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { makeEntry } from '../site/shared/documents'
+import { categoryNames, parseCategoryManifest } from '../site/shared/categories'
 import type { Snapshot } from '../site/types'
 
 const output = process.argv.includes('--dev') ? '.dev-public' : 'dist'
@@ -32,6 +33,8 @@ function indexDirectory(directory: string) {
 
 if (existsSync('docs')) indexDirectory('docs')
 if (existsSync('trash')) indexDirectory('trash')
+const explicit = existsSync('categories.json') ? parseCategoryManifest(JSON.parse(readFileSync('categories.json', 'utf8'))) : []
+snapshot.categories = categoryNames(explicit, snapshot.documents.filter(entry => !entry.deleted).map(entry => entry.category))
 snapshot.documents.sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated) || a.path.localeCompare(b.path))
 snapshot.trash!.sort((a, b) => a.path.localeCompare(b.path))
 mkdirSync(output, { recursive: true })

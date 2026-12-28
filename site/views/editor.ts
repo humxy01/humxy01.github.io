@@ -1,27 +1,23 @@
-import { ArrowLeft, Bold, CodeXml, Feather, Heading2, ImagePlus, Images, Italic, Link2, Quote, Send, Save, Trash2 } from 'lucide'
+import { ArrowLeft, Bold, CodeXml, Heading2, ImagePlus, Italic, Link2, Quote, Send, Save, Trash2 } from 'lucide'
 import { config } from '../config'
-import { kinds,type Draft,type Kind } from '../types'
+import { kinds,type Draft } from '../types'
 import { button,el,failure,icon,input,link,message,missing,toast,tool,type Page } from '../components/ui'
-import { abandonJob,fromEntry,importFile,makeDraft,start } from '../services/drafts'
+import { abandonJob,fromEntry,makeDraft,start } from '../services/drafts'
 import { api } from '../services/auth'
 import { prepare } from '../services/images'
-import { about,articles,imageResolver,submit } from '../services/repository'
+import { about,articles,categories,imageResolver,submit } from '../services/repository'
+import { categoryKey } from '../shared/categories'
 import { dropDraft,saveDraft,getDraft } from '../services/storage'
 import { renderMarkdown } from '../services/markdown'
 import { collectTags,formatTagInput,parseTagInput,recommendTags } from '../services/tag-suggestions'
 import { exportsFor } from './manage'
 
-export function choose():Page {
-  const choices=el('div','choices')
-  const hints={note:'一段命令，一个解决办法。',essay:'慢慢写，慢慢读。',walkthrough:'一步一张图，配上说明。'}
-  for (const kind of Object.keys(kinds) as Kind[]) {
-    const b=button('',()=>start(makeDraft(kind)),'sheet option')
-    b.append(icon({note:CodeXml,essay:Feather,walkthrough:Images}[kind],32),el('h2','',kinds[kind]),el('p','muted',hints[kind]))
-    choices.append(b)
-  }
-  const file=input('导入 Markdown','','file');file.accept='.md';file.hidden=true
-  file.onchange=()=>{const f=file.files?.[0];if(f) importFile(f).catch(failure)}
-  return {node:el('section','documents',link('返回文档','#/docs','ink',ArrowLeft),el('h1','prompt','今天想记点什么？'),choices,file,button('拖一个 .md 文件到这里，或点此选择',()=>file.click(),'drop'),link('看看没写完的草稿 →','#/drafts','ink'))}
+export async function choose(params=new URLSearchParams()):Promise<Page> {
+  const draft=makeDraft()
+  const selected=categories().find(name=>categoryKey(name)===categoryKey(params.get('category')||''))
+  if(selected)draft.meta.category=selected
+  await start(draft)
+  return {node:el('p','','正在打开草稿…')}
 }
 export async function edit(slug:string,isAbout=false):Promise<Page> {
   const entry=isAbout?about():articles().find(e=>e.slug===slug)
@@ -34,6 +30,7 @@ export async function edit(slug:string,isAbout=false):Promise<Page> {
 export async function editor(id:string):Promise<Page> {
   const draft=await getDraft(id)
   if(!draft)return missing()
+  if(!draft.job) draft.meta.type='note'
   if(draft.move) return {node:el('section','manage',link('返回草稿箱','#/drafts','ink',ArrowLeft),
     el('h1','','移动任务待核对'),el('p','muted',`${draft.move.source} → ${draft.move.target}。原文已保存在本地，不能在此编辑；请下载备份或从草稿箱重新提交。`),
     exportsFor(draft),button('重新提交',async()=>{
@@ -45,9 +42,17 @@ function workbench(d:Draft):Page {
   const node=el('section','editor'), m=d.meta, isAbout=d.path===config.aboutPath
   const knownTags=isAbout?[]:collectTags(articles(),config.aboutPath)
   const status=el('small','muted','已保存到本地'), alert=el('div','danger')
-  const fields=el('fieldset','fields'), title=input('给这篇笔记起个名字',m.title), category=input('分类',m.category)
+  const fields=el('fieldset','fields'), title=input('给这篇笔记起个名字',m.title)
+  const category=el('select');category.setAttribute('aria-label','分类')
+  category.add(new Option('未分类',''))
+  const knownCategories=categories()
+  for(const name of knownCategories) category.add(new Option(name,name))
+  const current=knownCategories.find(name=>categoryKey(name)===categoryKey(m.category))||m.category
+  if(current&&!knownCategories.includes(current)) category.add(new Option(current,current))
+  category.value=current
+  const categoryField=el('div','category-field',category,link('新建分类','#/categories','ink'))
   const tags=input('标签，用空格或逗号分隔；多词标签请加双引号',formatTagInput(m.tags))
-  const summary=input(m.type==='essay'?'长文摘要（必填）':'摘要（留空自动提取）',m.summary)
+  const summary=input('摘要（留空自动提取）',m.summary)
   const suggestions=el('div','tag-suggestions',el('small','muted','正文匹配的已有标签 · 点击添加'))
   const tagChoices=el('div','row tag-choices')
   suggestions.setAttribute('role','group');suggestions.setAttribute('aria-label','正文匹配的已有标签')
@@ -56,7 +61,7 @@ function workbench(d:Draft):Page {
   const meta=el('details','details',el('summary','',`文档路径 · ${d.path}`),el('label','','文件标识（插图或首次发布后固定）',slug))
   title.className='title'
   fields.append(title)
-  if(!isAbout)fields.append(el('div','edit-meta',category,tags,summary),suggestions,meta)
+  if(!isAbout)fields.append(el('div','edit-meta',categoryField,tags,summary),suggestions,meta)
   const body=el('textarea'); body.value=d.body; body.setAttribute('aria-label','Markdown 正文');body.placeholder='随手记点什么，也可以粘贴或拖入截图。'
   const preview=el('div','preview'),work=el('div','work',body,preview)
   let images=imageResolver(d.attachments)
@@ -78,7 +83,7 @@ function workbench(d:Draft):Page {
   }
   function render() {
     clearTimeout(previewTimer)
-    preview.replaceChildren(renderMarkdown(body.value,m.type,images.src,toast))
+    preview.replaceChildren(renderMarkdown(body.value,images.src,toast))
     renderSuggestions()
   }
   function flush() {
@@ -105,6 +110,7 @@ function workbench(d:Draft):Page {
     clearTimeout(previewTimer);previewTimer=window.setTimeout(render,220)
   }
   fields.oninput=change
+  category.onchange=change
   function insert(left:string,right='',hint='') {
     if(fields.disabled)return
     const start=body.selectionStart, end=body.selectionEnd
@@ -203,7 +209,7 @@ function workbench(d:Draft):Page {
   const saveLocal=()=>discarding?Promise.resolve():flush().then(()=>toast('已保存到本地'))
   function key(e:KeyboardEvent) {if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();void saveLocal().catch(failure)}}
   window.addEventListener('keydown',key)
-  node.append(el('div','row editor-head',link('草稿箱','#/drafts','ink',ArrowLeft),el('span','sticker',isAbout?'关于页':kinds[m.type]),status,tool(Save,'保存本地草稿',saveLocal),...(discard?[discard]:[]),save),alert,recovery,fields,backup)
+  node.append(el('div','row editor-head',link('草稿箱','#/drafts','ink',ArrowLeft),el('span','sticker',isAbout?'关于页':kinds.note),status,tool(Save,'保存本地草稿',saveLocal),...(discard?[discard]:[]),save),alert,recovery,fields,backup)
   lock();render();refreshExports()
   return {node,busy:()=>dirty||processing||busy,async leave(){
     if(processing||busy) {toast('请等图片处理或提交完成。');return false}

@@ -1,5 +1,5 @@
 {
-  "site": { "title": "闲散笔记", "description": "随手记点技术、折腾的过程，还有偶尔的长文。" },
+  "site": { "title": "闲散笔记", "description": "随手记下技术和折腾的过程，文字、代码、截图都能放进笔记。" },
   "github": { "username": "", "repo": "", "branch": "main", "bio": "写点代码，记点琐事。" },
   "homeRecentCount": 6,
   "aboutPath": "docs/about.md",
@@ -7,6 +7,7 @@
     { "key": "search", "label": "搜索", "route": "#/search" },
     { "key": "home", "label": "首页", "route": "#/" },
     { "key": "documents", "label": "文档", "route": "#/docs" },
+    { "key": "categories", "label": "分类", "route": "#/categories" },
     { "key": "about", "label": "关于", "route": "#/about" }
   ]
 }

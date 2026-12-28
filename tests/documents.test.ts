@@ -27,12 +27,13 @@ describe('documents', () => {
     expect(() => parse('---\ntitle: unclosed')).toThrow()
   })
 
-  it('lets the editor parse incomplete essays but refuses to index them', () => {
-    for (const fields of ['tags: [分类]', 'summary: 简介\ntags: [" "]']) {
-      const source = `---\ntype: essay\n${fields}\n---\n正文`
-      expect(parse(source).meta.type).toBe('essay')
-      expect(() => makeEntry('docs/essay.md', source, 'abc')).toThrow(/摘要.*标签/)
+  it('accepts legacy types as notes without imposing essay-specific fields', () => {
+    for (const type of ['essay','walkthrough']) for (const fields of ['tags: [分类]', 'summary: 简介\ntags: [" "]']) {
+      const source = `---\ntype: ${type}\n${fields}\n---\n正文`
+      expect(parse(source).meta.type).toBe('note')
+      expect(makeEntry('docs/legacy.md', source, 'abc')).toMatchObject({type:'note',searchText:'正文'})
     }
+    expect(() => parse('---\ntype: unknown\n---\n正文')).toThrow(/未知的文档类型/)
   })
 
   it('recomputes note summaries on edit without indexing YAML as body text', () => {
@@ -134,9 +135,10 @@ it('builds copied templates and about separately without replacing Vite output',
     writeFileSync(join(cwd, 'site.config.json'), JSON.stringify({ aboutPath: 'docs/about.md' }))
     mkdirSync(join(cwd, 'docs'))
     expect(build('.dev-public', '--dev').documents).toEqual([])
+    writeFileSync(join(cwd, 'categories.json'), JSON.stringify({categories:['常用','空分类',' 常用 ']}))
     cpSync('templates', join(cwd, 'docs'), { recursive: true })
-    writeFileSync(join(cwd, 'docs/about.md'), '## 关于这个测试站点\n')
-    writeFileSync(join(cwd, 'docs/legacy.md'), serialize({ ...meta, deleted: true }, '旧版软删除'))
+    writeFileSync(join(cwd, 'docs/about.md'), '---\ncategory: 站务\n---\n## 关于这个测试站点\n')
+    writeFileSync(join(cwd, 'docs/legacy.md'), serialize({ ...meta, category:'旧分类', deleted: true }, '旧版软删除'))
     const archivedBody = `![封面](${image})\n[原文](../docs/intro.md)\n`
     const archivedMarkdown = serialize(meta, archivedBody)
     writeFileSync(join(cwd, 'docs/intro.md'), archivedMarkdown)
@@ -147,7 +149,10 @@ it('builds copied templates and about separately without replacing Vite output',
     writeFileSync(join(cwd, 'dist/index.html'), 'vite')
     const snapshot = build('dist')
     expect(snapshot.sourceCommit).toBe('test-commit')
-    expect(snapshot.documents.map(entry => entry.type).sort()).toEqual(['essay', 'note', 'note', 'note', 'walkthrough'])
+    expect(snapshot.documents.map(entry => entry.type)).toEqual(['note', 'note', 'note', 'note', 'note'])
+    expect(snapshot.categories).toEqual(['使用指南','写作','常用','空分类'].sort((a,b)=>a.localeCompare(b,'zh-CN')))
+    expect(snapshot.categories).not.toContain('站务')
+    expect(snapshot.categories).not.toContain('旧分类')
     expect(snapshot.documents.find(entry => entry.path === 'docs/legacy.md')).toMatchObject({ deleted: true, slug: 'legacy' })
     expect(snapshot.trash?.map(entry => entry.path)).toEqual(archivedPaths)
     expect(snapshot.trash?.map(entry => entry.slug)).toEqual(['intro', 'intro'])

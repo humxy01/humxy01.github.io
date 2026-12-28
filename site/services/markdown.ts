@@ -12,7 +12,6 @@ import json from 'highlight.js/lib/languages/json'
 import sql from 'highlight.js/lib/languages/sql'
 import nginx from 'highlight.js/lib/languages/nginx'
 import { assetPath, headingFontRanges } from '../shared/documents'
-import type { Kind } from '../types'
 
 for (const [name, grammar] of Object.entries({ bash, shell, python, go, javascript, typescript, yaml, json, sql, nginx })) {
   hljs.registerLanguage(name, grammar)
@@ -157,7 +156,12 @@ function cleanHeadingNodes(heading: HTMLElement) {
 
 function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
   const route = location.hash.split('?')[0]
-  const section = (id: string) => route.startsWith('#/') ? `${route}?section=${encodeURIComponent(id)}` : `#${encodeURIComponent(id)}`
+  const current = new URLSearchParams(location.hash.split('?')[1])
+  const section = (id: string) => {
+    const params = new URLSearchParams(current)
+    params.set('section', id)
+    return route.startsWith('#/') ? `${route}?${params}` : `#${encodeURIComponent(id)}`
+  }
   const headings = [...root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')]
   for (const heading of headings) cleanHeadingNodes(heading)
   const labels = new Map(headings.map(heading => [heading, heading.textContent ?? '']))
@@ -173,7 +177,6 @@ function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
   for (const heading of headings.filter(heading => /^[Hh][456]$/.test(heading.tagName))) assignId(heading)
 
   let roots = 0
-  let step = 0
   const outline: { level: number; number: string; children: number }[] = []
   for (const heading of headings) {
     const label = labels.get(heading) ?? ''
@@ -197,9 +200,6 @@ function enhanceLinks(root: HTMLElement, image: (path: string) => string) {
         heading.prepend(element('span', 'heading-number', manual[0]))
       }
     } else heading.prepend(element('span', 'heading-number', `${prefix} `))
-    if (root.classList.contains('walkthrough') && level === 2) {
-      heading.dataset.step = String(++step).padStart(2, '0')
-    }
     // The visible # is generated in CSS so TOC labels stay clean.
     const anchor = element('a', 'heading-anchor')
     anchor.setAttribute('aria-label', `链接到${label}`)
@@ -346,8 +346,8 @@ function enhanceImages(root: HTMLElement, image: (path: string) => string) {
   }
 }
 
-export function renderMarkdown(body: string, type: Kind, image: (repoPath: string) => string, notify: (s: string) => void): HTMLElement {
-  const root = element('div', `prose ${type}`)
+export function renderMarkdown(body: string, image: (repoPath: string) => string, notify: (s: string) => void): HTMLElement {
+  const root = element('div', 'prose')
   root.append(DOMPurify.sanitize(md.render(body), {
     RETURN_DOM_FRAGMENT: true,
     ALLOWED_TAGS: ['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'em', 'strong', 's', 'blockquote', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'pre', 'code', 'img', 'a'],

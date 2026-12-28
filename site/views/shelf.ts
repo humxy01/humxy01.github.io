@@ -1,11 +1,12 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Images, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
+import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
 import { authorEntry,config, github, profile, url } from '../config'
 import { button,date,el,icon,input,link,message,picture,tool, type Page } from '../components/ui'
 import { api } from '../services/auth'
 import { archiveYears, articlesInMonth, type ArchiveYear } from '../services/archive'
 import { importFile } from '../services/drafts'
-import { articles, imageResolver } from '../services/repository'
+import { articles, categories, imageResolver } from '../services/repository'
 import { search } from '../services/search'
+import { documentTrail } from '../shared/categories'
 import { cleanLegacyPreview } from '../shared/documents'
 import { kinds,type Entry } from '../types'
 
@@ -18,18 +19,20 @@ function mark(text:string,q:string) {
   return fragment
 }
 export function sticker(e:Entry) {
-  return el('span',`sticker ${e.type}`,icon({note:CodeXml,essay:Feather,walkthrough:Images}[e.type],16),kinds[e.type])
+  return el('span','sticker',icon(CodeXml,16),kinds.note)
 }
-function card(e:Entry,src:(path:string)=>string,q='',snippet='') {
-  const a=link('',`#/docs/${encodeURIComponent(e.slug)}`,'sheet card')
+export function card(e:Entry,src:(path:string)=>string,q='',snippet='',fromCategory='') {
+  const href=`#/docs/${encodeURIComponent(e.slug)}${fromCategory?'?category='+encodeURIComponent(fromCategory):''}`
+  const a=link('',href,'sheet card')
   const head=el('div','row',sticker(e))
   if(e.language) head.append(el('code','language',e.language))
-  if(e.category) head.append(el('small','muted',e.category))
+  if(e.category&&!q.trim()) head.append(el('small','muted',e.category))
+  if(q.trim()) head.append(el('small','muted doc-path',documentTrail(e.category)))
   const footer=el('div','row meta')
   for(const tag of e.tags) footer.append(el('span','tag','#',mark(tag,q)))
-  const amount=e.type==='walkthrough'?`${e.imageCount} 张图`:`${e.wordCount.toLocaleString()} 字`
+  const amount=`${e.wordCount.toLocaleString()} 字${e.imageCount?` · ${e.imageCount} 张图`:''}`
   footer.append(el('small','push row',icon(CalendarDays,14),date(e.updated),`· ${amount}`))
-  if(e.type==='walkthrough' && e.cover) {
+  if(e.cover) {
     const cover=picture(src(e.cover),'','cover'); cover.onerror=()=>cover.remove(); a.append(cover)
   }
   const preview=e.preview ?? cleanLegacyPreview(e.summary,Array.from(e.summary).length===120)
@@ -53,7 +56,7 @@ function empty() {
   const writer=api()
   const paper=el('section','sheet empty ruled',picture(url('desk.svg'),'','desk'),
     el('h2','',writer?'这里还什么都没有 —— 随手记第一篇':'笔记本刚刚翻开'),
-    el('p','',writer?'选个模板，写两行说明，贴一段命令，就可以发布了。':'这里还什么都没有，第一篇笔记还在路上。'))
+    el('p','',writer?'写两行说明，贴一段命令或截图，就可以发布了。':'这里还什么都没有，第一篇笔记还在路上。'))
   if(writer) paper.append(link('记一篇','#/new','btn primary',Plus),el('small','','也可以拖一个 .md 文件到这里'))
   else {
     paper.append(link('先去看看关于','#/about','btn primary',ArrowRight))
@@ -203,7 +206,7 @@ export function documents(params:URLSearchParams):Page {
     control.onchange=()=>update(name,control.value)
     filters.append(control)
   }
-  select('type','全部形态',kinds); select('category','全部分类',options(all.map(e=>e.category)))
+  select('category','全部分类',options(categories()))
   select('tag','全部标签',options(all.flatMap(e=>e.tags))); select('sort','最近更新',{words:'字数最多'})
   filters.append(button('清空筛选',()=>{params=new URLSearchParams(); query.value=''; filters.querySelectorAll('select').forEach(s=>s.value=''); update('q','')},'ink'))
   function update(name:string,value:string) {

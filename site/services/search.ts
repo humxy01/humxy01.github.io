@@ -1,4 +1,5 @@
 import type { Entry } from '../types'
+import { categoryKey } from '../shared/categories'
 
 function excerpt(entry: Entry, terms: string[]): string {
   const text = entry.searchText
@@ -12,13 +13,12 @@ function excerpt(entry: Entry, terms: string[]): string {
 
 export function search(entries: Entry[], params: URLSearchParams): { entry: Entry; snippet: string }[] {
   const terms = (params.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-  const type = params.get('type')
   const category = params.get('category')
   const tag = params.get('tag')
   const byWords = params.get('sort') === 'words'
   const matches: { entry: Entry; score: number }[] = []
   for (const entry of entries) {
-    if (entry.deleted || (type && entry.type !== type) || (category && entry.category !== category)
+    if (entry.deleted || (category && categoryKey(entry.category) !== categoryKey(category))
       || (tag && !entry.tags.includes(tag))) continue
     const title = entry.title.toLowerCase()
     const metadata = [entry.summary, entry.category, ...entry.tags, entry.language].join(' ').toLowerCase()

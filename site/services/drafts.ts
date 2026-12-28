@@ -8,12 +8,10 @@ import { convertDocument } from './imports'
 import { toast } from '../components/ui'
 import { cancel } from './publisher'
 import note from '../../templates/note.md?raw'
-import essay from '../../templates/essay.md?raw'
-import walkthrough from '../../templates/walkthrough.md?raw'
 
-export function makeDraft(type:Kind,raw?:string,entry?:Entry,about=false):Draft {
+export function makeDraft(type:Kind='note',raw?:string,entry?:Entry,about=false):Draft {
   const id=crypto.randomUUID(), stamp=new Date().toISOString()
-  const parsed=parse(raw??{note,essay,walkthrough}[type])
+  const parsed=parse(raw??note)
   const slug=entry?.slug || (about ? config.aboutPath.slice(5,-3) : `${stamp.slice(0,10)}-${id.slice(0,8)}`)
   const fields=parsed.meta
   const meta:Meta={slug, type,category:fields.category||'',tags:fields.tags||[],created:entry?.created||stamp,updated:stamp,
@@ -31,14 +29,14 @@ export async function importFile(file:File,signal?:AbortSignal) {
   if(!api()) throw new Error('请先在设置中启用作者模式。')
   const {format,body,warning}=await convertDocument(file)
   if(signal?.aborted)return
-  const draft=format==='md' ? makeDraft(parse(body).meta.type||'note',body) : makeDraft('note','')
+  const draft=format==='md' ? makeDraft('note',body) : makeDraft('note','')
   if(format!=='md') draft.body=body
   draft.meta.title ||= file.name.replace(/\.(?:md|txt|docx)$/i,'').slice(0,120)
   await start(draft,signal)
   if(warning&&!signal?.aborted)toast(warning)
 }
 export async function fromEntry(entry:Entry) {
-  return makeDraft(entry.type,await load(entry),entry,entry.path===config.aboutPath)
+  return makeDraft('note',await load(entry),entry,entry.path===config.aboutPath)
 }
 export async function abandonJob(draft:Draft) {
   if(!draft.job) return

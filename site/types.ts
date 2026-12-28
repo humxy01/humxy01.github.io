@@ -1,5 +1,5 @@
-export type Kind = 'note' | 'essay' | 'walkthrough'
-export const kinds: Record<Kind, string> = { note: '技术笔记', essay: '长文', walkthrough: '截图教程' }
+export type Kind = 'note'
+export const kinds: Record<Kind, string> = { note: '技术笔记' }
 export interface Repo { username: string; repo: string; branch: string }
 export interface Meta {
   slug: string; title: string; type: Kind; summary: string; category: string; tags: string[]
@@ -9,7 +9,8 @@ export interface Entry extends Meta {
   path: string; contentSha: string; searchText: string; cover: string; imageCount: number; wordCount: number; language: string
   preview?: string
 }
-export interface Snapshot { version: number; sourceCommit: string; generatedAt: string; documents: Entry[]; trash?: Entry[]; about?: Entry }
+export interface Snapshot { version: number; sourceCommit: string; generatedAt: string; documents: Entry[]; trash?: Entry[]; about?: Entry; categories?: string[] }
+export interface CategoryJob { name: string; commit?: string }
 export interface Attachment { path: string; blob: Blob }
 export interface Job { id: string; markdown: string; branch?: string; base?: string; uploaded: string[] }
 export interface MoveJob { source: string; target: string; sourceSha: string; markdown: string; commit?: string }

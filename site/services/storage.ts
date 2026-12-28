@@ -1,19 +1,22 @@
 import { openDB, type DBSchema } from 'idb'
 import { scope } from '../config'
-import type { Draft, Snapshot, Delta } from '../types'
+import type { Draft, Snapshot, Delta, CategoryJob } from '../types'
+import { categoryKey, normalizeCategory } from '../shared/categories'
 
 interface Schema extends DBSchema {
   drafts: { key:string; value:Draft }
   changes: { key:string; value:Delta }
   events: { key:number; value:Delta; indexes: { operationId:string } }
   cache: { key:string; value:Snapshot | string }
+  categoryJobs: { key:string; value:CategoryJob }
 }
-const db = () => openDB<Schema>(scope, 2, {
+const db = () => openDB<Schema>(scope, 3, {
   upgrade(database, oldVersion) {
     if (oldVersion < 1) {
       for (const store of ['drafts','changes','cache'] as const) database.createObjectStore(store)
     }
     if (oldVersion < 2) database.createObjectStore('events', { autoIncrement:true }).createIndex('operationId','operationId',{unique:true})
+    if (oldVersion < 3) database.createObjectStore('categoryJobs')
   }
 })
 let connection: ReturnType<typeof db> | undefined
@@ -34,6 +37,23 @@ export async function changes():Promise<Delta[]> {
   ])
   await tx.done
   return [...legacy,...events.map((event,i)=>({...event,sequence:keys[i]}))]
+}
+export const categoryJobs = async () => (await open()).getAll('categoryJobs')
+export async function queueCategory(value:string) {
+  const name=normalizeCategory(value), key=categoryKey(name)
+  const tx=(await open()).transaction('categoryJobs','readwrite')
+  const existing=await tx.store.get(key)
+  if(!existing) await tx.store.put({name},key)
+  await tx.done
+  return existing ?? {name}
+}
+export async function confirmCategory(name:string,commit:string) {
+  if(!/^[a-f0-9]{40}$/.test(commit)) throw new Error('无效的 Git SHA')
+  const key=categoryKey(name)
+  const tx=(await open()).transaction('categoryJobs','readwrite')
+  const job=await tx.store.get(key)
+  if(job) await tx.store.put({...job,commit},key)
+  await tx.done
 }
 export const getCache = async (key:string) => (await open()).get('cache',key)
 export async function setCache(key:string, value:Snapshot|string) { await (await open()).put('cache',value,key) }
@@ -88,8 +108,8 @@ export async function retire(delta:Delta) {
   }
   await tx.done
 }
-export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previous?:string) {
-  const tx = (await open()).transaction(['cache','changes','events'],'readwrite')
+export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previous?:string, retiredCategories:string[]=[]) {
+  const tx = (await open()).transaction(['cache','changes','events','categoryJobs'],'readwrite')
   const cache = tx.objectStore('cache')
   const current = await cache.get('checkpoint')
   if (current && typeof current !== 'string' && current.sourceCommit !== previous) throw new Error('索引已在别处更新，请刷新重试。')
@@ -103,6 +123,8 @@ export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previou
       if ((await changes.get(delta.entry.path))?.commit === delta.commit) await changes.delete(delta.entry.path)
     }
   }
+  const jobs=tx.objectStore('categoryJobs')
+  for(const key of retiredCategories) await jobs.delete(key)
   await cache.put(snapshot,'checkpoint')
   await cache.put(snapshot,'index')
   await tx.done

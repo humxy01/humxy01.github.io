@@ -1,5 +1,5 @@
 import type { Attachment, Delta, Draft, Job } from '../types'
-import { serialize, makeEntry, imagePaths } from '../shared/documents'
+import { serialize, makeEntry, imagePaths, parse } from '../shared/documents'
 import { GitHub, GitHubError } from './github'
 
 function checkBranch(job: Job) {
@@ -30,7 +30,13 @@ export async function publish(draft: Draft, api: GitHub | null, save: (draft: Dr
   const { path, meta, body, baseSha } = draft
   if (!/^[a-z0-9_-]+$/.test(meta.slug) || path !== `docs/${meta.slug}.md`) throw new Error('无效的文档路径')
   if (!meta.title.trim()) throw new Error('请填写标题')
-  const markdown = serialize(meta, body)
+  let markdown = serialize(meta, body)
+  if (draft.job?.markdown && draft.job.markdown !== markdown) {
+    const frozen = parse(draft.job.markdown)
+    if (frozen.body === body && serialize(frozen.meta as Draft['meta'], body) === markdown) {
+      markdown = draft.job.markdown // Resume a legacy frozen job without changing its staged bytes.
+    }
+  }
   const entry = makeEntry(path, markdown, '')
   const images = new Set(imagePaths(body))
   const attachments = draft.attachments.filter(a => images.has(a.path))

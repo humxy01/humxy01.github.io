@@ -21,7 +21,7 @@ const docx=zipSync({
   '_rels/.rels':strToU8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
   'word/document.xml':strToU8('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Word 导入成功</w:t></w:r></w:p></w:body></w:document>')
 })
-let commit=hash('before'), uploads=0
+let commit=hash('before'), uploads=0, rejectCategoryWrite=false
 const initialTree=hash('initial tree')
 const blobs=new Map(), trees=new Map([[initialTree,new Map()]]), commits=new Map([[commit,{tree:initialTree,parents:[]}]])
 const pagesDocs=new Map(), treeWrites=[], commitWrites=[], refWrites=[]
@@ -31,7 +31,7 @@ const index=JSON.parse(await readFile('dist/index.json','utf8'))
 assert.equal(index.documents.length,0,'Run on the initial empty collection')
 assert.equal(index.trash?.length,0,'Run with an empty deployed trash index')
 const types={js:'text/javascript',css:'text/css',html:'text/html',json:'application/json',svg:'image/svg+xml',md:'text/markdown'}
-await page.route('**/*',async r=>{
+const serve=async r=>{
   const req=r.request(),url=req.url(),path=pathOf(url)
   if(url.startsWith(base)) {
     const relative=path.slice('/notes/'.length)
@@ -56,6 +56,10 @@ await page.route('**/*',async r=>{
       return sha ? r.fulfill({json:{sha,type:'file',encoding:'base64',content:blobs.get(sha).toString('base64')}}) : r.fulfill({status:404})
     }
     assert.equal(req.method(),'PUT','Markdown writes must use Contents PUT')
+    if(file==='categories.json'&&rejectCategoryWrite) {
+      rejectCategoryWrite=false
+      return r.fulfill({status:503,contentType:'application/json',body:'{"message":"Temporary failure"}'})
+    }
     const {content,sha,branch}=req.postDataJSON()
     assert.equal(branch,'main')
     assert.equal(sha,currentFiles().get(file))
@@ -109,7 +113,8 @@ await page.route('**/*',async r=>{
     return r.fulfill({json:{status:tip?'ahead':'diverged'}})
   }
   return r.fulfill({status:404})
-})
+}
+await page.route('**/*',serve)
 const go=async hash=>{await page.goto(authorBase+hash)}
 const readGo=async hash=>{await page.goto(base+hash)}
 const fit=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),page.url())
@@ -121,6 +126,11 @@ try {
   assert.match(await page.locator('.archive-panel').innerText(),/还没有已发布文档/)
   assert.equal(await page.locator('.archive-panel h2, .archive-year, .archive-month').count(),0)
   assert.doesNotMatch(await page.locator('.archive-panel').innerText(),/年度文档|月度文档/)
+  await readGo('#/categories');await page.locator('.categories-page .empty').waitFor()
+  assert.match(await page.locator('.categories-page .empty').innerText(),/还没有分类/)
+  assert.equal(await page.locator('.categories-page input[aria-label="新分类名称"]').count(),0)
+  assert.equal(await page.locator('#bar nav a[href="#/categories"]').getAttribute('aria-current'),'page')
+  await readGo('#/');await page.locator('.home').waitFor()
   const themeColors=()=>page.evaluate(()=>{
     const style=getComputedStyle(document.documentElement)
     const color=name=>style.getPropertyValue(name).trim()
@@ -188,16 +198,17 @@ try {
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
+    await readGo('#/categories');await page.waitForSelector('.categories-page');await fit()
   }
   await go('#/');await page.waitForSelector('.home');await page.waitForFunction(()=>document.querySelector('.avatar')?.textContent==='R')
   assert.equal(await page.locator('.avatar').textContent(),'R')
   assert.equal(await page.locator('.address').innerText(),'github.com/reader-fixture')
   assert.equal(await page.locator('.mode').innerText(),'当前为阅读模式')
   assert.equal(await page.locator('.brand img').getAttribute('src'),base+'notebook.svg')
-  assert.deepEqual(await page.locator('#bar nav').locator('a,button').allTextContents(),['搜索','首页','文档','关于'])
+  assert.deepEqual(await page.locator('#bar nav').locator('a,button').allTextContents(),['搜索','首页','文档','分类','关于'])
   for(const width of [320,390,768,900,1150,1151,1280]) {
     await page.setViewportSize({width,height:850})
-    for(const [hash,selector] of [['#/','.home'],['#/about','.prose'],['#/docs','.documents'],['#/settings','.manage']]) {
+    for(const [hash,selector] of [['#/','.home'],['#/about','.prose'],['#/docs','.documents'],['#/categories','.categories-page'],['#/settings','.manage']]) {
       await go(hash);await page.waitForSelector(selector);await fit()
       assert.equal(await page.locator('[href="#/new"]').count(),0)
       assert.equal(await page.locator('#import-toggle').count(),0)
@@ -353,8 +364,9 @@ try {
   assert.equal(new URL(page.url()).hash,'#/docs','Closed import must not navigate to a draft')
   await go('#/drafts');await page.waitForSelector('.manage')
   assert.equal(await page.locator('.manage .panel').count(),beforeCancel,'Closed import must not create a draft')
-  await go('#/new')
-  await page.locator('.option').first().click();await page.waitForSelector('.editor')
+  await go('#/new');await page.waitForSelector('.editor')
+  assert.equal(await page.locator('.option').count(),0,'New notes must open directly without a document-type chooser')
+  assert.match(await page.locator('.editor-head .sticker').innerText(),/技术笔记/)
   assert.equal(await page.getByRole('button',{name:'放弃本次修改'}).count(),0,'New drafts must not offer published-edit discard')
   await page.locator('.title').fill('终端笔记')
   await page.locator('.work textarea').fill('# <font style="color:rgb(24, 24, 24);">预览标题</font>\n\n## 预览章节')
@@ -369,7 +381,7 @@ try {
   const created=/^created: ['"]?(\d{4})-(\d{2})-\d{2}/m.exec([...pagesDocs.values()][0]||'')
   assert.ok(created,'Published Markdown must contain a creation date')
   const [,publishedYear,publishedMonth]=created
-  await go('#/new');await page.locator('.option').first().click();await page.waitForSelector('.editor')
+  await go('#/new');await page.waitForSelector('.editor')
   const tagInput=page.getByRole('textbox',{name:/^标签，用空格/})
   const draftBody=page.getByRole('textbox',{name:'Markdown 正文'})
   await tagInput.fill('')
@@ -571,7 +583,7 @@ try {
   await go('#/trash');await page.locator('.manage .empty').waitFor()
   await go('#/docs');await page.locator('.documents .card').waitFor()
   assert.equal(await page.locator('.documents .card').count(),1)
-  await go('#/new');await page.locator('.option').last().click();await page.waitForSelector('.editor')
+  await go('#/new');await page.waitForSelector('.editor')
   await page.locator('.work textarea').fill('## 截图\n\n')
   await page.locator('.work textarea').evaluate(async body=>{
     const canvas=document.createElement('canvas'); canvas.width=1600;canvas.height=800
@@ -888,7 +900,164 @@ try {
   assert.equal(await page.locator('.feed h1').innerText(),'最近写的','Invalid archive links must show the normal home feed')
   assert.deepEqual(await page.locator('.archive-year').allTextContents(),['2026 年9 篇','2025 年1 篇'])
 
+  // A fresh context keeps the older publish/archive assertions independent of the deployed category fixture.
+  const toolCategory='开发工具', writingCategory='写作', emptyCategory='空分类', newCategory='新建分类', queuedCategory='待办分类'
+  const toolHash=`#/categories/${encodeURIComponent(toolCategory)}`
+  const emptyCategoryHash=`#/categories/${encodeURIComponent(emptyCategory)}`
+  const newCategoryHash=`#/categories/${encodeURIComponent(newCategory)}`
+  const queuedCategoryHash=`#/categories/${encodeURIComponent(queuedCategory)}`
+  const categoryDocs=[
+    {...fixture('tool-category','2026-08-01'),title:'Git 分类示例',summary:'Git 分类正文',category:toolCategory,tags:['Git'],searchText:'Git 分类正文 git status'},
+    {...fixture('writing-category','2026-08-02'),title:'写作清单',category:writingCategory,searchText:'写作清单'},
+    {...fixture('uncategorized','2026-08-03'),title:'Git 未分类示例',searchText:'Git 未分类正文'},
+    {...fixture('deleted-category','2026-08-04'),title:'已删除文档',category:'仅已删除',deleted:true}
+  ]
+  index.categories=[toolCategory,emptyCategory]
+  index.documents=categoryDocs
+  pagesDocs.set(categoryDocs[0].path,'## Git 分类正文\n\ngit status')
+  pagesDocs.set(categoryDocs[1].path,'## 写作清单\n\n分类文档。')
+  pagesDocs.set(categoryDocs[2].path,'## Git 未分类正文\n\n没有分类。')
+  const categoryPage=await browser.newPage({viewport:{width:1280,height:850}})
+  categoryPage.setDefaultTimeout(6500)
+  categoryPage.on('pageerror',e=>errors.push(e.message))
+  await categoryPage.route('**/*',serve)
+  const categoryFit=async()=>assert.ok(await categoryPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),categoryPage.url())
+  await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-tile').first().waitFor()
+  assert.equal(await categoryPage.locator('.mode').innerText(),'当前为阅读模式')
+  assert.equal(await categoryPage.locator('#bar nav a[href="#/categories"]').getAttribute('aria-current'),'page')
+  assert.deepEqual(new Set(await categoryPage.locator('.category-entry strong').allTextContents()),new Set([toolCategory,writingCategory,emptyCategory]))
+  assert.equal((await categoryPage.locator('.category-entry strong').allTextContents()).includes('仅已删除'),false,'Deleted-only categories must stay hidden')
+  assert.equal(await categoryPage.locator('.category-entry[href="'+toolHash+'"] small').innerText(),'1 篇文档')
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"] small').innerText(),'0 篇文档')
+  assert.equal(await categoryPage.locator('.category-form, .category-status, input[aria-label="新分类名称"]').count(),0,'Public categories are read-only')
+  await categoryPage.locator('.category-entry[href="'+toolHash+'"]').click()
+  await categoryPage.locator('.category-detail h1').waitFor()
+  assert.equal(await categoryPage.locator('.category-detail h1').innerText(),toolCategory)
+  assert.equal(await categoryPage.locator('#bar nav a[href="#/categories"]').getAttribute('aria-current'),'page')
+  assert.deepEqual(await categoryPage.locator('.category-breadcrumb a').allTextContents(),['全部文档','分类'])
+  assert.deepEqual(await categoryPage.locator('.category-breadcrumb a').evaluateAll(links=>links.map(a=>a.getAttribute('href'))),['#/docs','#/categories'])
+  assert.equal(await categoryPage.locator('.category-detail .count').innerText(),'共 1 篇')
+  assert.deepEqual(await categoryPage.locator('.category-detail .card h2').allTextContents(),['Git 分类示例'])
+  assert.equal(await categoryPage.locator('.category-detail .card').getAttribute('href'),'#/docs/tool-category?category='+encodeURIComponent(toolCategory))
+  assert.equal(await categoryPage.locator('.category-detail [href^="#/new"]').count(),0)
+  await categoryPage.locator('.category-detail .card').click();await categoryPage.locator('.reader .byline a').waitFor()
+  assert.equal(await categoryPage.getByRole('link',{name:'返回分类'}).getAttribute('href'),toolHash)
+  assert.equal(await categoryPage.locator('.reading .byline a').getAttribute('href'),toolHash)
+  await categoryPage.getByRole('link',{name:'返回分类'}).click()
+  await categoryPage.locator('.category-detail h1').waitFor()
+  await categoryPage.goto(base+emptyCategoryHash);await categoryPage.locator('.category-detail .empty').waitFor()
+  assert.equal(await categoryPage.locator('.category-detail .count').innerText(),'共 0 篇')
+  assert.match(await categoryPage.locator('.category-detail .empty').innerText(),/这个分类还没有文档/)
+  await categoryPage.goto(base+'#/categories/不存在');await categoryPage.locator('main .empty h1').waitFor()
+  assert.equal(await categoryPage.locator('.category-detail').count(),0)
+
+  await categoryPage.goto(base+'#/docs?q=Git');await categoryPage.locator('.results .card').first().waitFor()
+  assert.equal(await categoryPage.locator('.results .card').count(),2)
+  assert.equal(await categoryPage.locator('.results .card').filter({hasText:'Git 分类示例'}).locator('.doc-path').innerText(),`全部文档 > ${toolCategory}`)
+  assert.equal(await categoryPage.locator('.results .card').filter({hasText:'Git 未分类示例'}).locator('.doc-path').innerText(),'全部文档 > 未分类')
+  assert.equal(await categoryPage.locator('.results .card[href*="?category="]').count(),0,'Search results must not invent category return context')
+  await categoryPage.locator('select[aria-label="全部分类"]').selectOption(toolCategory)
+  assert.equal(new URL(categoryPage.url()).hash,`#/docs?q=Git&category=${encodeURIComponent(toolCategory)}`)
+  assert.deepEqual(await categoryPage.locator('.results .card h2').allTextContents(),['Git 分类示例'])
+  await categoryPage.reload();await categoryPage.locator('.results .card').waitFor()
+  assert.equal(await categoryPage.locator('select[aria-label="全部分类"]').inputValue(),toolCategory,'Category selection must survive a reload')
+  await categoryPage.locator('select[aria-label="全部分类"]').selectOption(emptyCategory)
+  await categoryPage.locator('.results .empty').waitFor()
+  assert.equal(await categoryPage.locator('.results .card').count(),0,'An empty category must return no documents')
+  await categoryPage.getByRole('button',{name:'清空筛选'}).click()
+  assert.equal(new URL(categoryPage.url()).hash,'#/docs')
+  await categoryPage.locator('select[aria-label="全部分类"]').selectOption(toolCategory)
+  assert.equal(await categoryPage.locator('.results .card').count(),1)
+  assert.equal(await categoryPage.locator('.results .card .doc-path').count(),0,'Unsearched cards keep their normal category label')
+
+  await categoryPage.goto(base+'#/categories')
+  await categoryPage.locator('#search-toggle').click()
+  await categoryPage.locator('#modal-search').fill('Git')
+  await categoryPage.locator('.search-dialog .search-hit').first().waitFor()
+  assert.equal(await categoryPage.locator('.search-dialog .search-hit').count(),2)
+  assert.equal(await categoryPage.locator('.search-hit').filter({hasText:'Git 分类示例'}).locator('.doc-path').innerText(),`全部文档 > ${toolCategory}`)
+  assert.equal(await categoryPage.locator('.search-hit').filter({hasText:'Git 未分类示例'}).locator('.doc-path').innerText(),'全部文档 > 未分类')
+  await categoryPage.locator('.search-hit').filter({hasText:'Git 分类示例'}).click()
+  await categoryPage.locator('.reader').waitFor()
+  assert.equal(await categoryPage.getByRole('link',{name:'返回文档'}).getAttribute('href'),'#/docs','Dialog hits must not carry category context')
+  await categoryPage.locator('.search-dialog').waitFor({state:'detached'})
+
+  for(const width of [320,390,767,768,1280]) {
+    await categoryPage.setViewportSize({width,height:850})
+    await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-tile').first().waitFor();await categoryFit()
+    const tiles=await categoryPage.locator('.category-tile').evaluateAll(nodes=>nodes.slice(0,2).map(node=>node.getBoundingClientRect().toJSON()))
+    assert.ok(width<=767?tiles[1].top>=tiles[0].bottom:Math.abs(tiles[1].top-tiles[0].top)<2,`Category grid must reflow at ${width}px: ${JSON.stringify(tiles)}`)
+    assert.ok(await categoryPage.locator('#bar nav a[href="#/categories"]').isVisible())
+    await categoryPage.goto(base+toolHash);await categoryPage.locator('.category-detail .card').waitFor();await categoryFit()
+    assert.ok(await categoryPage.locator('.category-detail .card').isVisible())
+  }
+
+  await categoryPage.goto(authorBase+'#/settings');await categoryPage.locator('input[type=password]').waitFor()
+  await categoryPage.locator('input[type=password]').fill(submitted)
+  await categoryPage.getByRole('button',{name:'验证并保存',exact:true}).click()
+  await categoryPage.locator('a[href="#/drafts"]').waitFor()
+  await categoryPage.goto(authorBase+'#/categories');await categoryPage.locator('.category-form').waitFor()
+  assert.equal(await categoryPage.locator('.mode').innerText(),'当前为作者模式')
+  await categoryPage.setViewportSize({width:320,height:850});await categoryFit()
+  const categoryField=categoryPage.locator('input[aria-label="新分类名称"]')
+  assert.ok(await categoryField.isVisible(),'Authors must be able to create categories on phones')
+  await categoryField.fill(' / ');await categoryPage.getByRole('button',{name:'创建分类'}).click()
+  assert.match(await categoryPage.locator('.categories-page [role="alert"]').innerText(),/不能包含/)
+  await categoryField.fill(toolCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()
+  assert.match(await categoryPage.locator('.categories-page [role="alert"]').innerText(),/分类已存在/)
+  const beforeCategoryUploads=uploads
+  await categoryField.fill(newCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()
+  await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] + .category-status').waitFor()
+  assert.equal(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] small').innerText(),'0 篇文档')
+  assert.match(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] + .category-status').innerText(),/已写入 GitHub · 等待部署/)
+  assert.equal(uploads,beforeCategoryUploads+1)
+  assert.deepEqual(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()).categories,[newCategory])
+  assert.equal(index.categories.includes(newCategory),false,'Creating a category must not change the deployed snapshot')
+  rejectCategoryWrite=true
+  await categoryField.fill(queuedCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()
+  await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status').waitFor()
+  assert.match(await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status').innerText(),/待提交 · 仅本机可见/)
+  await categoryPage.reload();await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status').waitFor()
+  await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status button').click()
+  await categoryPage.waitForFunction(hash=>document.querySelector(`.category-entry[href="${hash}"] + .category-status`)?.textContent.includes('等待部署'),queuedCategoryHash)
+  assert.deepEqual(new Set(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()).categories),new Set([newCategory,queuedCategory]))
+  await categoryPage.goto(authorBase+newCategoryHash);await categoryPage.locator('.category-detail .empty').waitFor()
+  assert.match(await categoryPage.locator('.category-notice').innerText(),/等待 Pages 部署/)
+  const newFromCategory=`#/new?category=${encodeURIComponent(newCategory)}`
+  assert.equal(await categoryPage.getByRole('link',{name:'记一篇'}).getAttribute('href'),newFromCategory)
+  await categoryPage.getByRole('link',{name:'记一篇'}).click();await categoryPage.locator('.editor').waitFor()
+  assert.match(new URL(categoryPage.url()).hash,/^#\/drafts\//,'Creating a note in a category must open a draft')
+  assert.equal(await categoryPage.locator('.editor .category-field select[aria-label="分类"]').inputValue(),newCategory)
+  await categoryPage.reload();await categoryPage.locator('.editor').waitFor()
+  assert.equal(await categoryPage.locator('.editor .category-field select[aria-label="分类"]').inputValue(),newCategory,'Draft category selection must survive refresh')
+  assert.equal(await categoryPage.locator('.editor .category-field a[href="#/categories"]').innerText(),'新建分类')
+  await categoryPage.locator('.title').fill('本地分类笔记')
+  await categoryPage.locator('.work textarea').fill('## 分类正文\n\n分类测试。')
+  await categoryPage.locator('.editor-head .primary').click();await categoryPage.locator('.reader .byline a').waitFor()
+  assert.equal(await categoryPage.locator('.reading .byline a').getAttribute('href'),newCategoryHash)
+  const categoryDocPath=[...currentFiles().keys()].find(path=>path.startsWith('docs/')&&path!==docPath)
+  assert.ok(categoryDocPath,'Publishing a categorized note must create a Markdown blob')
+  assert.match(blobs.get(currentFiles().get(categoryDocPath)).toString(),new RegExp(`^category: ${newCategory}$`,'m'))
+  await categoryPage.locator('.reading .byline a').click();await categoryPage.locator('.category-detail .card').waitFor()
+  assert.equal(await categoryPage.locator('.category-detail .count').innerText(),'共 1 篇')
+  await categoryPage.locator('.category-detail .card').click();await categoryPage.locator('.reader').waitFor()
+  assert.equal(await categoryPage.getByRole('link',{name:'返回分类'}).getAttribute('href'),newCategoryHash)
+  await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-tile').first().waitFor()
+  assert.equal(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"]').count(),0,'Public readers must not see undeployed author-only categories')
+  assert.equal(await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"]').count(),0,'Public readers must not see undeployed queued categories')
+  assert.equal(await categoryPage.locator('.category-form, .category-status').count(),0)
+  index.categories=[...index.categories,newCategory,queuedCategory]
+  index.documents.push({...fixture(categoryDocPath.slice(5,-3),'2026-12-28'),contentSha:currentFiles().get(categoryDocPath),title:'本地分类笔记',category:newCategory,searchText:'分类正文'})
+  index.sourceCommit=commit
+  await categoryPage.goto(authorBase+'#/categories');await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"]').waitFor()
+  assert.equal(await categoryPage.locator('.category-status').count(),0,'Deployed categories must leave the local queue')
+  await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"]').waitFor()
+  assert.equal(await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"]').count(),1)
+  assert.equal(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] small').innerText(),'1 篇文档')
+  assert.equal(await categoryPage.locator('.category-form, .category-status').count(),0)
+  await categoryPage.close()
+
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, search, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, categories, search breadcrumbs, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
 finally {await browser.close()}

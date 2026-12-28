@@ -4,6 +4,7 @@ import { el,icon,input,link,picture,setTheme,tool } from './ui'
 import { api } from '../services/auth'
 import { articles } from '../services/repository'
 import { search } from '../services/search'
+import { documentTrail } from '../shared/categories'
 
 let dialog:HTMLDialogElement|null=null
 
@@ -39,7 +40,7 @@ function openSearch() {
     if(!hits.length)results.append(el('p','muted','没有找到匹配的文章，试试别的关键词。'))
     for(const {entry,snippet} of hits) {
       const hit=link('',`#/docs/${encodeURIComponent(entry.slug)}`,'search-hit')
-      hit.append(el('strong','',highlight(entry.title,q)),el('span','muted',highlight(snippet||entry.summary,q)))
+      hit.append(el('strong','',highlight(entry.title,q)),el('small','muted doc-path',documentTrail(entry.category)),el('span','muted',highlight(snippet||entry.summary,q)))
       hit.onclick=()=>closeSearch()
       results.append(hit)
     }

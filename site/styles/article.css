@@ -5,7 +5,6 @@
   line-height: 1.85;
   overflow-wrap: anywhere;
 }
-.prose.essay { font: 1.1rem/2 var(--serif); }
 .prose :is(h1,h2,h3,h4,h5,h6) {
   margin: 1.85em 0 .7em;
   color: var(--ink);
@@ -127,17 +126,7 @@ html[data-theme=dark] .prose .code-block { outline: 1px solid var(--line); }
 .prose img { max-width: 100%; height: auto; vertical-align: middle; border-radius: .45rem; }
 .prose figure { margin: 1.6em 0; text-align: center; }
 .prose figcaption { margin-top: .6em; color: var(--muted); font-size: .88em; line-height: 1.5; }
-.prose.walkthrough figure img { box-sizing: border-box; border: 1px solid var(--line); }
-.prose.walkthrough h2[data-step] .heading-number {
-  display: inline-block;
-  margin-right: .8em;
-  padding: .35em .5em;
-  vertical-align: .16em;
-  border-radius: .45em;
-  background: var(--wash);
-  color: var(--green);
-  font: 600 .68em/1.2 var(--mono);
-}
+.prose figure img { box-sizing: border-box; border: 1px solid var(--line); }
 .article-lightbox {
   width: min(94vw, 90rem);
   max-width: none;
@@ -156,7 +145,6 @@ html[data-theme=dark] .prose .code-block { outline: 1px solid var(--line); }
 .article-lightbox .photo-actions { display: flex; gap: .6rem; justify-content: center; }
 .article-lightbox button { min-height: 2.75rem; border: 1px solid #ffffff57; }
 @media (max-width: 480px) {
-  .prose.essay { font-size: 1rem; }
   .prose .code-block { font-size: .8rem; }
   .prose .code-bar { padding-inline: .55rem .15rem; }
   .prose .code-bar button { padding-inline: .4rem; }

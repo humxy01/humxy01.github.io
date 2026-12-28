@@ -1,5 +1,6 @@
 import type { Repo } from '../types'
 import { archivePath, documentPath, movePaths } from '../shared/paths'
+import { categoryKey, normalizeCategory, parseCategoryManifest } from '../shared/categories'
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
 const staging = new RegExp(`^notes-${uuid}$`)
@@ -123,6 +124,40 @@ export class GitHub {
     if (file.encoding !== 'base64') throw new Error('无法读取文档内容')
     const bytes = Uint8Array.from(atob(file.content), c => c.charCodeAt(0))
     return { sha: file.sha, markdown: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  }
+
+  async readCategories() {
+    const head = await this.head()
+    const file = await this.#file('categories.json', head)
+    if (file && file.encoding !== 'base64') throw new Error('无法读取分类清单')
+    const text = file ? new TextDecoder('utf-8', { fatal: true }).decode(
+      Uint8Array.from(atob(file.content), c => c.charCodeAt(0))) : ''
+    const names = file ? parseCategoryManifest(JSON.parse(text)) : []
+    return { names, sha: file?.sha, head }
+  }
+
+  async addCategory(value: string): Promise<{ name: string; commit: string }> {
+    const name = normalizeCategory(value)
+    let error: unknown
+    for (let retry = 0; retry < 3; retry++) {
+      const { names, sha: previous, head } = await this.readCategories()
+      const existing = names.find(item => categoryKey(item) === categoryKey(name))
+      if (existing) return { name: existing, commit: head }
+      const content = encode(new TextEncoder().encode(JSON.stringify({ categories: [...names, name] }) + '\n'))
+      try {
+        const result = await this.#request<WriteResult>('/contents/categories.json', 'PUT', {
+          message: `Add category ${name}`, branch: this.#branch, content, sha: previous,
+        })
+        return { name, commit: sha(result.commit.sha) }
+      } catch (cause) {
+        error = cause
+        if (cause instanceof GitHubError && ![409, 422].includes(cause.status)) throw cause
+      }
+    }
+    const latest = await this.readCategories().catch(() => null)
+    const existing = latest?.names.find(item => categoryKey(item) === categoryKey(name))
+    if (existing) return { name: existing, commit: latest!.head }
+    throw error
   }
 
   async imageSha(path: string, commit: string) {

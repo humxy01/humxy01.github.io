@@ -305,3 +305,51 @@ it('retries a 422 on an unrelated HEAD update without changing the original sour
   })
   expect(JSON.parse(String(request.mock.calls[13][1]?.body)).parents).toEqual([f])
 })
+
+it('writes a new category only to the fixed manifest path without widening document writes', async () => {
+  const request = mockFetch().mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(missing())
+    .mockResolvedValueOnce(Response.json({ commit: { sha: c }, content: { sha: d } }))
+  expect(await client().addCategory('  工具  ')).toEqual({ name: '工具', commit: c })
+  expect(request.mock.calls.map(([url, options]) => [url, options?.method])).toEqual([
+    [`${root}/git/ref/heads/feature/notes`, 'GET'],
+    [`${root}/contents/categories.json?ref=${a}`, 'GET'],
+    [`${root}/contents/categories.json`, 'PUT'],
+  ])
+  expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({
+    message: 'Add category 工具', branch: repo.branch,
+    content: Buffer.from('{"categories":["工具"]}\n').toString('base64'),
+  })
+  await expect(client().put('categories.json', 'overwrite')).rejects.toThrow(/路径/)
+  await expect(client().read('categories.json')).rejects.toThrow(/路径/)
+  await expect(client().addCategory('bad/name')).rejects.toThrow(/分类名称/)
+  expect(request).toHaveBeenCalledTimes(3)
+})
+
+it.each([409, 422])('merges another author’s category after a %i conflict', async status => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b, '{"categories":["原有"]}'))
+    .mockResolvedValueOnce(new Response(null, { status }))
+    .mockResolvedValueOnce(Response.json({ object: { sha: c } }))
+    .mockResolvedValueOnce(file(d, '{"categories":["原有","他人"]}'))
+    .mockResolvedValueOnce(Response.json({ commit: { sha: e }, content: { sha: f } }))
+  expect(await client().addCategory('我新增的')).toEqual({ name: '我新增的', commit: e })
+  const writes = request.mock.calls.filter(([, options]) => options?.method === 'PUT')
+    .map(([, options]) => JSON.parse(String(options?.body)))
+  expect(writes.map(write => write.sha)).toEqual([b, d])
+  expect(JSON.parse(Buffer.from(writes[1].content, 'base64').toString('utf8'))).toEqual({
+    categories: ['原有', '他人'].sort((left, right) => left.localeCompare(right, 'zh-CN')).concat('我新增的'),
+  })
+})
+
+it('recovers a lost category PUT response by reading the latest manifest without writing twice', async () => {
+  const request = mockFetch()
+    .mockResolvedValueOnce(Response.json({ object: { sha: a } }))
+    .mockResolvedValueOnce(file(b, '{"categories":[]}'))
+    .mockRejectedValueOnce(new Error('connection dropped after PUT'))
+    .mockResolvedValueOnce(Response.json({ object: { sha: c } }))
+    .mockResolvedValueOnce(file(d, '{"categories":["新增"]}'))
+  expect(await client().addCategory('新增')).toEqual({ name: '新增', commit: c })
+  expect(request.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+})

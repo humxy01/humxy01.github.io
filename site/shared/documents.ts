@@ -1,6 +1,6 @@
 import { dump, JSON_SCHEMA, load } from 'js-yaml'
 import MarkdownIt from 'markdown-it'
-import { kinds, type Entry, type Meta } from '../types'
+import { type Entry, type Meta } from '../types'
 import { archivePath, originalPath } from './paths'
 
 const yamlOptions = { schema: JSON_SCHEMA }
@@ -27,8 +27,8 @@ export function parse(markdown: string): { meta: Partial<Meta>; body: string } {
       if (typeof value !== 'boolean') throw new Error('deleted 必须是布尔值')
       meta.deleted = value
     } else if (field === 'type') {
-      if (typeof value !== 'string' || !Object.hasOwn(kinds, value)) throw new Error('未知的文档类型')
-      meta.type = value as Meta['type']
+      if (typeof value !== 'string' || !['note', 'essay', 'walkthrough'].includes(value)) throw new Error('未知的文档类型')
+      meta.type = 'note'
     } else {
       if (typeof value !== 'string') throw new Error(`${field} 必须是字符串`)
       meta[field] = value.trim()
@@ -39,7 +39,7 @@ export function parse(markdown: string): { meta: Partial<Meta>; body: string } {
 
 export function serialize(meta: Meta, body: string): string {
   // An Entry may be passed in while editing. Never persist its derived index fields.
-  const header = Object.fromEntries(fields.map(key => [key, meta[key]]))
+  const header = Object.fromEntries(fields.map(key => [key, key === 'type' ? 'note' : meta[key]]))
   return `---\n${dump(header, { ...yamlOptions, lineWidth: -1, noRefs: true })}---\n${body}`
 }
 
@@ -160,14 +160,12 @@ export function imagePaths(body: string): string[] {
 export function makeEntry(path: string, markdown: string, sha: string): Entry {
   if (path.startsWith('trash/') && !archivePath.test(path)) throw new Error(`无效的回收站文档路径：${path}`)
   const { meta, body } = parse(markdown)
-  const type = meta.type ?? 'note'
   const tags = meta.tags ?? []
-  if (type === 'essay' && (!meta.summary || !tags.length)) throw new Error(`${path}：长文必须填写摘要和标签`)
   const { images, searchText, summary, preview, language, heading } = inspect(body)
   const slug = (originalPath(path) || path).split('/').at(-1)!.replace(/\.md$/i, '')
   const created = meta.created || meta.updated || ''
   return {
-    path, contentSha: sha, slug, type, tags,
+    path, contentSha: sha, slug, type: 'note', tags,
     title: meta.title || heading || slug,
     summary: meta.summary || summary,
     ...(!meta.summary && preview !== summary && { preview }),

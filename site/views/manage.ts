@@ -67,7 +67,7 @@ export async function draftList():Promise<Page> {
   const node=el('section','manage',el('div','row',el('h1','','草稿箱'),...(writer?[link('记一篇','#/new','btn push',Plus)]:[])),el('p','muted','草稿保存在当前浏览器。清除网站数据前，请先下载备份。'))
   if(!items.length) node.append(el('p','sheet empty','这里没有没写完的笔记。'))
   for(const d of items) {
-    const card=el('section','sheet panel',el('small','muted',`${kinds[d.meta.type]} · ${new Date(d.saved).toLocaleString('zh-CN')}`),el('h2','',d.meta.title||'未命名笔记'))
+    const card=el('section','sheet panel',el('small','muted',`${kinds.note} · ${new Date(d.saved).toLocaleString('zh-CN')}`),el('h2','',d.meta.title||'未命名笔记'))
     if(d.job) card.append(el('small','danger',`等待重试 · 已传 ${d.job.uploaded.length} 张图`))
     if(d.move) card.append(el('small','danger',`移动待核对 · ${d.move.source} → ${d.move.target}`))
     const row=exportsFor(d)

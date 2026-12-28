@@ -6,6 +6,7 @@ import { about,articles,imageResolver,load,pendingAttachments,submit } from '../
 import { fromEntry } from '../services/drafts'
 import { moveDraft } from '../services/trash'
 import { parse } from '../shared/documents'
+import { categoryKey } from '../shared/categories'
 import type { Entry } from '../types'
 import { sticker } from './shelf'
 import { renderMarkdown } from '../services/markdown'
@@ -29,9 +30,12 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
   const entry=isAbout?about():articles().find(e=>e.slug===slug)
   if(!entry && !isAbout) return missing()
   const body=entry ? parse(await load(entry)).body:''
-  const text=body.trim()?body:'这里用于记录技术笔记和长文。站主可在设置页配置仅本仓库 Contents 读写的 Fine-grained PAT，再到文档页新增笔记。令牌仅供自用，泄露请在 GitHub Developer settings 撤销。本站使用 Vite、TypeScript 和 GitHub Pages。'
-  const images=imageResolver(), prose=renderMarkdown(text,entry?.type||'note',images.src,toast)
-  const node=el('article','reader'), actions=el('div','row actions',link(isAbout?'首页':'返回文档',isAbout?'#/':'#/docs','ink',ArrowLeft))
+  const text=body.trim()?body:'这里用于记录技术笔记。站主可在设置页配置仅本仓库 Contents 读写的 Fine-grained PAT，再到文档页新增笔记。令牌仅供自用，泄露请在 GitHub Developer settings 撤销。本站使用 Vite、TypeScript 和 GitHub Pages。'
+  const images=imageResolver(), prose=renderMarkdown(text,images.src,toast)
+  const category=entry?.category||''
+  const fromCategory=category && params.get('category') && categoryKey(params.get('category')!)===categoryKey(category)
+  const back=fromCategory?`#/categories/${encodeURIComponent(category)}`:isAbout?'#/':'#/docs'
+  const node=el('article','reader'), actions=el('div','row actions',link(fromCategory?'返回分类':isAbout?'首页':'返回文档',back,'ink',ArrowLeft))
   if(api()) {
     actions.append(link(isAbout?'编辑此页':'编辑',isAbout?'#/edit-about':`#/edit/${slug}`,'ink push',Pencil))
     if(!isAbout&&entry) actions.append(button('移入回收站',()=>toggleDelete(entry),'ink danger',Trash2))
@@ -40,12 +44,15 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
   const title=entry?.title||'关于这里'
   if(entry&&!isAbout) {
     const meta=el('div','row muted',sticker(entry),...entry.tags.map(tag=>link('#'+tag,'#/docs?tag='+encodeURIComponent(tag),'tag')))
-    article.append(meta,el('h1','',title),el('small','byline',`${date(entry.updated)}　·　${entry.type==='walkthrough'?entry.imageCount+' 张截图':entry.wordCount+' 字'}　${entry.category}`))
+    const count=`${entry.wordCount} 字${entry.imageCount?` · ${entry.imageCount} 张图`:''}`
+    const byline=el('small','byline',`${date(entry.updated)} · ${count}`)
+    if(category) byline.append(' · ',link(category,`#/categories/${encodeURIComponent(category)}`,'ink'))
+    article.append(meta,el('h1','',title),byline)
   } else if (!/^#\s/.test(text)) article.append(el('h1','',title))
   article.append(prose); node.append(article)
-  const essay=entry?.type==='essay'&&!isAbout
+  const readingDoc=Boolean(entry&&!isAbout)
   const progress=el('progress','progress'); progress.max=1
-  if(essay) {
+  if(readingDoc) {
     node.prepend(progress)
     try {node.classList.toggle('wide',localStorage.getItem('wide')==='true')} catch {}
     const width=button('',()=>{
@@ -68,7 +75,8 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
     const row=el('div','toc-item')
     row.id=`toc-entry-${i+1}`
     row.style.paddingInlineStart=`${Math.min((depth-1)*8,24)}px`
-    const a=link('',`${location.hash.split('?')[0]}?section=${encodeURIComponent(h.id)}`,'toc-link')
+    const section=new URLSearchParams(fromCategory?{category,section:h.id}:{section:h.id})
+    const a=link('',`${location.hash.split('?')[0]}?${section}`,'toc-link')
     a.append(el('span','toc-number',`${h.dataset.outlineNumber||''} `),el('span','toc-label',h.dataset.outlineLabel||h.textContent||''))
     a.title=a.textContent.trim()
     a.onclick=e=>{e.preventDefault(); history.replaceState(null,'',a.href); h.scrollIntoView(); toc.classList.remove('open'); syncTrigger()}
@@ -131,7 +139,7 @@ export async function read(slug:string, params:URLSearchParams,isAbout=false):Pr
     if(highlighted!==next) {
       highlighted?.classList.remove('active'); next?.classList.add('active'); highlighted=next
     }
-    if(essay) progress.value=scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)
+    if(readingDoc) progress.value=scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)
   }
   window.addEventListener('scroll',update,{passive:true})
   requestAnimationFrame(()=>{

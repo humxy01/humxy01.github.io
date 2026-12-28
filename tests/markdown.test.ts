@@ -4,7 +4,7 @@ import { renderMarkdown } from '../site/services/markdown'
 
 const image = vi.fn((path: string) => `/media/${path}`)
 const notify = vi.fn()
-const note = (body: string) => renderMarkdown(body, 'note', image, notify)
+const note = (body: string) => renderMarkdown(body, image, notify)
 const markdownLines = (...lines: string[]) => lines.join(String.fromCharCode(10))
 
 afterEach(() => {
@@ -278,7 +278,7 @@ it('folds long unknown languages without losing content', () => {
   expect(root.querySelector('pre')?.classList.contains('folded')).toBe(true)
 })
 
-it('shows walkthrough steps, captions and a keyboard and swipe navigable gallery', () => {
+it('shows note headings, captions and a keyboard and swipe navigable gallery', () => {
   // jsdom does not implement modal dialog methods.
   Object.assign(HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) { this.open = true },
@@ -287,9 +287,9 @@ it('shows walkthrough steps, captions and a keyboard and swipe navigable gallery
   const root = renderMarkdown(markdownLines(
     '## 开始', '', '![第一张](../assets/2025/demo/a.png "图一")',
     '', '## 完成', '', '![第二张](../assets/2025/demo/b.png)'
-  ), 'walkthrough', image, notify)
+  ), image, notify)
   document.body.append(root)
-  expect(root.querySelector('h2')?.dataset.step).toBe('01')
+  expect(root.querySelector('h2')?.dataset.step).toBeUndefined()
   expect([...root.querySelectorAll('h2 .heading-number')].map(number => number.textContent)).toEqual(['1. ', '2. '])
   expect([...root.querySelectorAll('figcaption')].map(c => c.textContent)).toEqual(['图一', '第二张'])
   root.querySelector<HTMLButtonElement>('figure button')!.click()

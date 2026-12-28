@@ -4,7 +4,7 @@ import { openDB } from 'idb'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { scope } from '../site/config'
 import { merge } from '../site/services/repository'
-import { acceptSnapshot, changes, finalize, getCache, getDraft, retire, saveDraft } from '../site/services/storage'
+import { acceptSnapshot, categoryJobs, changes, confirmCategory, finalize, getCache, getDraft, queueCategory, retire, saveDraft } from '../site/services/storage'
 import { makeEntry, serialize } from '../site/shared/documents'
 import type { Snapshot, Delta, Draft, Meta } from '../site/types'
 
@@ -18,8 +18,8 @@ async function clearStorage() {
   // storage.ts keeps its connection open, so clear stores instead of deleting the database.
   await changes()
   const database = await openDB(scope)
-  const tx = database.transaction(['drafts', 'changes', 'events', 'cache'], 'readwrite')
-  for (const name of ['drafts', 'changes', 'events', 'cache'] as const) await tx.objectStore(name).clear()
+  const tx = database.transaction(['drafts', 'changes', 'events', 'cache', 'categoryJobs'], 'readwrite')
+  for (const name of ['drafts', 'changes', 'events', 'cache', 'categoryJobs'] as const) await tx.objectStore(name).clear()
   await tx.done
   database.close()
 }
@@ -113,5 +113,33 @@ describe('索引与草稿事务',()=>{
     expect((await changes()).length).toBe(1)
     await retire(delta)
     expect(await changes()).toEqual([])
+  })
+
+  it('keeps one offline category job across retries, then records the remote commit',async()=>{
+    expect(await queueCategory('  Dev  ')).toEqual({name:'Dev'})
+    expect(await queueCategory('dev')).toEqual({name:'Dev'})
+    expect(await categoryJobs()).toEqual([{name:'Dev'}])
+    await expect(confirmCategory('Dev','invalid')).rejects.toThrow(/SHA/)
+    expect(await categoryJobs()).toEqual([{name:'Dev'}])
+    const commit='a'.repeat(40)
+    await confirmCategory('DEV',commit)
+    expect(await categoryJobs()).toEqual([{name:'Dev',commit}])
+    expect(await queueCategory(' dev ')).toEqual({name:'Dev',commit})
+  })
+
+  it('retires category jobs only with an accepted deployment checkpoint',async()=>{
+    const commit='a'.repeat(40)
+    const initial:Snapshot={...snapshot,sourceCommit:'0'.repeat(40),categories:[]}
+    const deployed:Snapshot={...snapshot,sourceCommit:commit,categories:['空分类']}
+    await queueCategory('空分类')
+    await confirmCategory('空分类',commit)
+    await acceptSnapshot(initial,[])
+    expect(await categoryJobs()).toEqual([{name:'空分类',commit}])
+    await expect(acceptSnapshot(deployed,[], 'stale', ['空分类'])).rejects.toThrow(/别处/)
+    expect(await categoryJobs()).toHaveLength(1)
+    expect(await getCache('checkpoint')).toEqual(initial)
+    await acceptSnapshot(deployed,[],initial.sourceCommit,['空分类'])
+    expect(await categoryJobs()).toEqual([])
+    expect(await getCache('checkpoint')).toEqual(deployed)
   })
 })

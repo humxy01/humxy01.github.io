@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Draft } from '../site/types'
+import { serialize } from '../site/shared/documents'
 import { GitHub } from '../site/services/github'
 import { cancel, publish } from '../site/services/publisher'
 
@@ -227,4 +228,16 @@ it('returns a successful delta even when cleanup needs to be retried', async () 
   await api.removeStage(delta.cleanupBranch!)
   expect(writes.filter(w => w.startsWith('PATCH'))).toHaveLength(1)
   expect([...refs.keys()]).toEqual(['main'])
+})
+
+it.each(['essay', 'walkthrough'])('resumes an unfinished legacy %s publish without altering frozen Markdown', async type => {
+  const { api, files } = github({ [remote]: 'existing image' })
+  const d = draft(`![截图](../${remote})\n\n\`\`\`bash\ngit status\n\`\`\``)
+  d.meta.category = '工具'
+  const frozen = serialize(d.meta, d.body).replace('type: note', `type: ${type}`)
+  d.job = { id: crypto.randomUUID(), markdown: frozen, uploaded: [] }
+  const result = await publish(d, api, save)
+  expect(result.entry).toMatchObject({ type: 'note', category: '工具', imageCount: 1, language: 'bash' })
+  expect(result.markdown).toBe(frozen)
+  expect(files()[path]).toBe(frozen)
 })
