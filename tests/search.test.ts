@@ -45,4 +45,18 @@ describe('search', () => {
     expect(find({ sort: 'words' })[0].entry).toBe(older)
     expect(entries[0]).toBe(older)
   })
+
+  it('ranks pinned matches first within every filter, then uses the selected order', () => {
+    const first = { ...older, pinned: true, updated: '2025-01-01', wordCount: 100 }
+    const second = { ...newer, pinned: true, category: '工具', tags: ['版本管理'], wordCount: 900 }
+    const recent = { ...older, path: 'docs/recent.md', updated: '2027-01-01', wordCount: 1000 }
+    const results = [recent, second, first]
+    const findPinned = (params:Record<string,string>) => search(results,new URLSearchParams(params)).map(hit=>hit.entry)
+    expect(findPinned({})).toEqual([second, first, recent])
+    expect(findPinned({q:'Git'})).toEqual([first, second, recent])
+    expect(findPinned({q:'Git',sort:'words'})).toEqual([second, first, recent])
+    expect(findPinned({category:'工具',tag:'版本管理'})).toEqual([second, first, recent])
+    expect(findPinned({category:'其他'})).toEqual([])
+    expect(results[0]).toBe(recent)
+  })
 })

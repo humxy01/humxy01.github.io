@@ -1,5 +1,5 @@
 import type { Attachment, Delta, Draft, Job } from '../types'
-import { serialize, makeEntry, imagePaths, parse } from '../shared/documents'
+import { serialize, makeEntry, imagePaths, parse, patchPinnedMarkdown } from '../shared/documents'
 import { GitHub, GitHubError } from './github'
 
 function checkBranch(job: Job) {
@@ -24,13 +24,17 @@ function conflict(): never {
   throw new Error('文档冲突：远端已修改，请保留草稿并核对最新版本')
 }
 
-export async function publish(draft: Draft, api: GitHub | null, save: (draft: Draft) => Promise<void>): Promise<Delta> {
+export async function publish(draft: Draft, api: GitHub | null, save: (draft: Draft) => Promise<void>, sourceMarkdown?: string): Promise<Delta> {
   await save(draft)
   if (!api) throw new Error('草稿已保存，请先配置 GitHub Token')
   const { path, meta, body, baseSha } = draft
   if (!/^[a-z0-9_-]+$/.test(meta.slug) || path !== `docs/${meta.slug}.md`) throw new Error('无效的文档路径')
   if (!meta.title.trim()) throw new Error('请填写标题')
-  let markdown = serialize(meta, body)
+  let markdown = sourceMarkdown ?? serialize(meta, body)
+  if (sourceMarkdown !== undefined) {
+    const patched = parse(sourceMarkdown)
+    if (patched.body !== body || patched.meta.pinned !== meta.pinned) throw new Error('置顶修改与原文不一致。')
+  }
   if (draft.job?.markdown && draft.job.markdown !== markdown) {
     const frozen = parse(draft.job.markdown)
     if (frozen.body === body && serialize(frozen.meta as Draft['meta'], body) === markdown) {
@@ -40,6 +44,7 @@ export async function publish(draft: Draft, api: GitHub | null, save: (draft: Dr
   const entry = makeEntry(path, markdown, '')
   const images = new Set(imagePaths(body))
   const attachments = draft.attachments.filter(a => images.has(a.path))
+  if (sourceMarkdown !== undefined && attachments.length) throw new Error('置顶修改不能同时上传图片。')
   const local = new Map(attachments.map(a => [a.path, a]))
   if (local.size !== attachments.length || attachments.some(a => a.path.split('/')[2] !== meta.slug)) {
     throw new Error('图片路径与文档不匹配')
@@ -56,8 +61,10 @@ export async function publish(draft: Draft, api: GitHub | null, save: (draft: Dr
     // A lost response may mean the previous write actually succeeded. Never
     // substitute a newly observed SHA for the version the author edited.
     if (current?.markdown !== markdown && current?.sha !== baseSha) conflict()
+    if (sourceMarkdown !== undefined && (!baseSha || !current ||
+        (current.markdown !== markdown && patchPinnedMarkdown(current.markdown,meta.pinned===true) !== markdown))) conflict()
     const missing: Attachment[] = []
-    for (const src of images) {
+    if (sourceMarkdown === undefined) for (const src of images) {
       const attachment = local.get(src)
       const remote = await client.imageSha(src, base)
       if (!remote) {
@@ -68,7 +75,7 @@ export async function publish(draft: Draft, api: GitHub | null, save: (draft: Dr
       }
     }
     if (current?.markdown === markdown && !missing.length) return { commit: base, blob: current.sha }
-    if (!images.size) return client.put(path, markdown, baseSha)
+    if (sourceMarkdown !== undefined || !images.size) return client.put(path, markdown, baseSha)
 
     // Stage even references to existing images: the non-forced update also
     // protects against an image being deleted between validation and publish.

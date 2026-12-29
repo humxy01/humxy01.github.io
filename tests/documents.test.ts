@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { assetPath, cleanHeadingFont, cleanLegacyPreview, imagePaths, makeEntry, parse, serialize } from '../site/shared/documents'
+import { assetPath, cleanHeadingFont, cleanLegacyPreview, imagePaths, makeEntry, parse, patchPinnedMarkdown, serialize } from '../site/shared/documents'
 import type { Meta, Snapshot } from '../site/types'
 
 const meta: Meta = {
@@ -25,6 +25,21 @@ describe('documents', () => {
     expect(parse(body)).toEqual({ meta: {}, body })
     expect(() => parse('---\ntitle: !!js/regexp /x/\n---\n')).toThrow()
     expect(() => parse('---\ntitle: unclosed')).toThrow()
+  })
+
+  it('patches only pinned metadata without changing unknown YAML, dates, or body bytes', () => {
+    const original = '---\r\ntitle: 旧笔记\r\nupdated: 2025-01-01\r\nextra: keep me # 原样保留\r\n---\r\n正文\r\n\r\n---\r\n'
+    const pinned = patchPinnedMarkdown(original, true)
+    expect(pinned).toBe(original.replace('---\r\n正文', 'pinned: true\r\n---\r\n正文'))
+    expect(makeEntry('docs/old.md', original, 'old').pinned).toBe(false)
+    expect(makeEntry('docs/old.md', pinned, 'new')).toMatchObject({ pinned: true, updated: '2025-01-01' })
+    expect(patchPinnedMarkdown(pinned, false)).toBe(pinned.replace('pinned: true', 'pinned: false'))
+    expect(patchPinnedMarkdown('正文\n', true)).toBe('---\npinned: true\n---\n正文\n')
+    const commented = '---\npinned: false # 用户备注\nextra: keep\n---\n正文'
+    expect(patchPinnedMarkdown(commented, true)).toBe(commented.replace('pinned: false', 'pinned: true'))
+    expect(parse(serialize({ ...meta, pinned: true }, '正文')).meta.pinned).toBe(true)
+    expect(() => parse('---\npinned: yes\n---\n正文')).toThrow(/pinned 必须是布尔值/)
+    expect(() => patchPinnedMarkdown('---\n"pinned": true\n---\n正文', false)).toThrow(/无法安全修改/)
   })
 
   it('accepts legacy types as notes without imposing essay-specific fields', () => {
@@ -140,7 +155,7 @@ it('builds copied templates and about separately without replacing Vite output',
     writeFileSync(join(cwd, 'docs/about.md'), '---\ncategory: 站务\n---\n## 关于这个测试站点\n')
     writeFileSync(join(cwd, 'docs/legacy.md'), serialize({ ...meta, category:'旧分类', deleted: true }, '旧版软删除'))
     const archivedBody = `![封面](${image})\n[原文](../docs/intro.md)\n`
-    const archivedMarkdown = serialize(meta, archivedBody)
+    const archivedMarkdown = serialize({ ...meta, pinned: true }, archivedBody)
     writeFileSync(join(cwd, 'docs/intro.md'), archivedMarkdown)
     mkdirSync(join(cwd, 'trash'))
     for (const path of archivedPaths) writeFileSync(join(cwd, path), archivedMarkdown)
@@ -158,7 +173,7 @@ it('builds copied templates and about separately without replacing Vite output',
     expect(snapshot.trash?.map(entry => entry.slug)).toEqual(['intro', 'intro'])
     const archiveSha = execFileSync('git', ['hash-object', '--stdin'], { input: archivedMarkdown, encoding: 'utf8' }).trim()
     expect(snapshot.trash?.map(entry => entry.contentSha)).toEqual([archiveSha, archiveSha])
-    expect(snapshot.documents.find(entry => entry.path === 'docs/intro.md')?.contentSha).toBe(archiveSha)
+    expect(snapshot.documents.find(entry => entry.path === 'docs/intro.md')).toMatchObject({ contentSha: archiveSha, pinned: true })
     expect(snapshot.trash?.every(entry => entry.deleted && entry.cover === assetPath(image) && entry.imageCount === 1)).toBe(true)
     expect(snapshot.about?.path).toBe('docs/about.md')
     const about = readFileSync(join(cwd, 'dist/docs/about.md'))

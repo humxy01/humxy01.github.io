@@ -32,7 +32,8 @@ export function search(entries: Entry[], params: URLSearchParams): { entry: Entr
     }
     if (score >= 0) matches.push({ entry, score })
   }
-  matches.sort((a, b) => (byWords ? b.entry.wordCount - a.entry.wordCount : 0)
+  matches.sort((a, b) => Number(Boolean(b.entry.pinned)) - Number(Boolean(a.entry.pinned))
+    || (byWords ? b.entry.wordCount - a.entry.wordCount : 0)
     || b.score - a.score || Date.parse(b.entry.updated) - Date.parse(a.entry.updated)
     || a.entry.path.localeCompare(b.entry.path))
   return matches.map(({ entry }) => ({ entry, snippet: excerpt(entry, terms) }))

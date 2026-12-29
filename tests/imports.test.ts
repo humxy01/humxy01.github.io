@@ -3,6 +3,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { convertDocument, wordToMarkdown } from '../site/services/imports'
 import { makeDraft } from '../site/services/drafts'
+import { makeEntry } from '../site/shared/documents'
 
 const asFile = (name: string, content: string | Uint8Array): File => {
   const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
@@ -39,6 +40,15 @@ describe('browser document import', () => {
     await expect(convertDocument(asFile('large.txt', new Uint8Array(2*1024*1024+1)))).rejects.toThrow(/过大/)
     await expect(convertDocument(asFile('fake.docx', 'not a zip'))).rejects.toThrow(/格式不正确/)
     await expect(convertDocument(asFile('short.docx', 'x'))).rejects.toThrow(/格式不正确/)
+  })
+
+  it('keeps pin state when importing or editing an existing note', () => {
+    const source='---\ntitle: 已置顶\npinned: true\n---\n正文'
+    const entry=makeEntry('docs/pinned.md',source,'sha')
+    expect(makeDraft('note',source,entry).meta.pinned).toBe(true)
+    expect(makeDraft('note','---\ntitle: 已置顶\n---\n正文',entry).meta.pinned).toBe(true)
+    expect(makeDraft('note',source).meta.pinned).toBe(true)
+    expect(makeDraft('note','---\ntitle: 普通笔记\n---\n正文').meta.pinned).toBe(false)
   })
 
   it('converts Word text and basic structure without carrying executable HTML', async () => {

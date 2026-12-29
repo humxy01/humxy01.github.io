@@ -4,7 +4,7 @@ import { type Entry, type Meta } from '../types'
 import { archivePath, originalPath } from './paths'
 
 const yamlOptions = { schema: JSON_SCHEMA }
-const fields = ['slug', 'title', 'type', 'summary', 'category', 'tags', 'created', 'updated', 'deleted', 'deletedAt'] as const
+const fields = ['slug', 'title', 'type', 'summary', 'category', 'tags', 'created', 'updated', 'deleted', 'pinned', 'deletedAt'] as const
 
 export function parse(markdown: string): { meta: Partial<Meta>; body: string } {
   const text = markdown.replace(/^\u{FEFF}/u, '').replace(/\r\n?/g, '\n')
@@ -23,9 +23,9 @@ export function parse(markdown: string): { meta: Partial<Meta>; body: string } {
     if (field === 'tags') {
       if (!Array.isArray(value) || value.some(tag => typeof tag !== 'string')) throw new Error('tags 必须是字符串列表')
       meta.tags = [...new Set(value.map(tag => tag.trim()).filter(Boolean))]
-    } else if (field === 'deleted') {
-      if (typeof value !== 'boolean') throw new Error('deleted 必须是布尔值')
-      meta.deleted = value
+    } else if (field === 'deleted' || field === 'pinned') {
+      if (typeof value !== 'boolean') throw new Error(`${field} 必须是布尔值`)
+      meta[field] = value
     } else if (field === 'type') {
       if (typeof value !== 'string' || !['note', 'essay', 'walkthrough'].includes(value)) throw new Error('未知的文档类型')
       meta.type = 'note'
@@ -41,6 +41,35 @@ export function serialize(meta: Meta, body: string): string {
   // An Entry may be passed in while editing. Never persist its derived index fields.
   const header = Object.fromEntries(fields.map(key => [key, key === 'type' ? 'note' : meta[key]]))
   return `---\n${dump(header, { ...yamlOptions, lineWidth: -1, noRefs: true })}---\n${body}`
+}
+
+export function patchPinnedMarkdown(markdown: string, pinned: boolean): string {
+  const before = parse(markdown)
+  const bom = markdown.charCodeAt(0) === 0xfeff ? markdown[0] : ''
+  const text = markdown.slice(bom.length)
+  const newline = /\r\n|\n|\r/.exec(text)?.[0] ?? '\n'
+  const opening = /^---[ \t]*(?:\r\n|\n|\r)/.exec(text)
+  if (!opening) return `${bom}---${newline}pinned: ${pinned}${newline}---${newline}${text}`
+  const rest = text.slice(opening[0].length)
+  const closing = /^---[ \t]*(?:\r\n|\n|\r|$)/m.exec(rest)
+  if (!closing) throw new Error('文档头部缺少结束标记 ---')
+  const header = rest.slice(0, closing.index)
+  const matches = [...header.matchAll(/^pinned[ \t]*:[^\r\n]*/gm)]
+  if (matches.length > 1 || (before.meta.pinned !== undefined && !matches.length)) {
+    throw new Error('无法安全修改置顶字段，请先核对文档头部的 pinned 写法。')
+  }
+  let patched = header
+  if (matches.length) {
+    const match = matches[0]
+    const comment = /[ \t]+#.*$/.exec(match[0])?.[0] ?? ''
+    patched = header.slice(0, match.index) + `pinned: ${pinned}${comment}` + header.slice(match.index! + match[0].length)
+  } else {
+    patched += `${header && !/[\r\n]$/.test(header) ? newline : ''}pinned: ${pinned}${newline}`
+  }
+  const result = bom + text.slice(0, opening[0].length) + patched + rest.slice(closing.index)
+  const after = parse(result)
+  if (after.meta.pinned !== pinned || after.body !== before.body) throw new Error('文档头部无法安全更新置顶字段。')
+  return result
 }
 
 export function assetPath(src: string): string {
@@ -170,7 +199,8 @@ export function makeEntry(path: string, markdown: string, sha: string): Entry {
     summary: meta.summary || summary,
     ...(!meta.summary && preview !== summary && { preview }),
     category: meta.category || '', created, updated: meta.updated || created,
-    deleted: path.startsWith('trash/') || (meta.deleted ?? false), ...(meta.deletedAt && { deletedAt: meta.deletedAt }),
+    deleted: path.startsWith('trash/') || (meta.deleted ?? false), pinned: meta.pinned === true,
+    ...(meta.deletedAt && { deletedAt: meta.deletedAt }),
     searchText, language, cover: images[0] || '', imageCount: images.length,
     wordCount: searchText.replace(/\p{Script=Han}/gu, ' $& ').match(/[\p{L}\p{N}_]+/gu)?.length ?? 0
   }

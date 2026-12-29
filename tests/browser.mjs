@@ -21,12 +21,22 @@ const docx=zipSync({
   '_rels/.rels':strToU8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
   'word/document.xml':strToU8('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Word 导入成功</w:t></w:r></w:p></w:body></w:document>')
 })
-let commit=hash('before'), uploads=0, rejectCategoryWrite=false
+let commit=hash('before'), uploads=0, rejectCategoryWrite=false, rejectPinWrite=false, conflictPinWrite=false
 const initialTree=hash('initial tree')
 const blobs=new Map(), trees=new Map([[initialTree,new Map()]]), commits=new Map([[commit,{tree:initialTree,parents:[]}]])
 const pagesDocs=new Map(), treeWrites=[], commitWrites=[], refWrites=[]
 const blobSha=bytes=>hash(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes]))
 const currentFiles=()=>trees.get(commits.get(commit).tree)
+const writeFixture=(file,text)=>{
+  const bytes=Buffer.from(text),blob=blobSha(bytes)
+  blobs.set(blob,bytes)
+  const files=new Map(currentFiles());files.set(file,blob)
+  const tree=hash(JSON.stringify([...files]));trees.set(tree,files)
+  const next=hash(`${commit}:${tree}:fixture:${randomUUID()}`)
+  commits.set(next,{tree,parents:[commit]});commit=next
+  pagesDocs.set(file,text)
+  return blob
+}
 const index=JSON.parse(await readFile('dist/index.json','utf8'))
 assert.equal(index.documents.length,0,'Run on the initial empty collection')
 assert.equal(index.trash?.length,0,'Run with an empty deployed trash index')
@@ -38,7 +48,7 @@ const serve=async r=>{
     const file=relative ? relative.endsWith('/') ? relative+'index.html' : relative : 'index.html'
     if(file==='index.json')return r.fulfill({json:index})
     // Pages stays at its pre-move deployment; only IndexedDB can supply the new archive before redeploy.
-    if(pagesDocs.has(file))return r.fulfill({body:pagesDocs.get(file)})
+    if(pagesDocs.has(file))return r.fulfill({body:pagesDocs.get(file),contentType:types[file.split('.').at(-1)]})
     if(file.startsWith('trash/'))return r.fulfill({status:404})
     return r.fulfill({path:'dist/'+file,contentType:types[file.split('.').at(-1)]})
   }
@@ -59,6 +69,15 @@ const serve=async r=>{
     if(file==='categories.json'&&rejectCategoryWrite) {
       rejectCategoryWrite=false
       return r.fulfill({status:503,contentType:'application/json',body:'{"message":"Temporary failure"}'})
+    }
+    if(file==='docs/pin-03.md'&&rejectPinWrite) {
+      rejectPinWrite=false
+      return r.fulfill({status:503,contentType:'application/json',body:'{"message":"Temporary failure"}'})
+    }
+    if(file==='docs/pin-04.md'&&conflictPinWrite) {
+      conflictPinWrite=false
+      writeFixture(file,pagesDocs.get(file).replace('正文','远端同时修改的正文'))
+      return r.fulfill({status:409,contentType:'application/json',body:'{"message":"Conflict"}'})
     }
     const {content,sha,branch}=req.postDataJSON()
     assert.equal(branch,'main')
@@ -1259,7 +1278,7 @@ try {
     if(!url.startsWith('https://root-fixture.github.io/'))return r.abort()
     const file=path==='/'?'index.html':path.endsWith('/')?path.slice(1)+'index.html':path.slice(1)
     if(file==='index.json')return r.fulfill({json:index})
-    if(pagesDocs.has(file))return r.fulfill({body:pagesDocs.get(file)})
+    if(pagesDocs.has(file))return r.fulfill({body:pagesDocs.get(file),contentType:types[file.split('.').at(-1)]})
     return r.fulfill({path:'dist/'+file,contentType:types[file.split('.').at(-1)]})
   })
   await rootPaged.goto('https://root-fixture.github.io/#/docs?page=2&size=50')
@@ -1293,7 +1312,199 @@ try {
   assert.equal(new URL(rootPaged.url()).hash,'#/docs?size=20')
   await rootPaged.close()
 
+  const pinSource=new Map()
+  const pinEntries=Array.from({length:12},(_,i)=>{
+    const number=String(i+1).padStart(2,'0'),slug=`pin-${number}`,title=`置顶笔记 ${number}`
+    const markdown=`---\ntitle: ${title}\ncategory: ${i%2===0?'甲':'乙'}\ntags: [置顶测试]\ncreated: 2026-01-${number}\nupdated: 2026-01-${number}\nextra: keep-${number}\n---\n正文 ${title}\n`
+    const entry={...fixture(slug,`2026-01-${number}`),title,category:i%2===0?'甲':'乙',tags:['置顶测试'],
+      summary:title,searchText:`正文 ${title}`,wordCount:i===11?999:i+1,contentSha:writeFixture(`docs/${slug}.md`,markdown)}
+    pinSource.set(entry.path,markdown)
+    return entry
+  })
+  const coverPath='assets/2026/pin-12/cover.svg'
+  pagesDocs.set(coverPath,'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#a4b9a1"/></svg>')
+  pinEntries[11].cover=coverPath;pinEntries[11].imageCount=1
+  index.documents=pinEntries;index.categories=['甲','乙'];index.sourceCommit=commit
+  const pinPage=await browser.newPage({viewport:{width:1280,height:850}})
+  pinPage.setDefaultTimeout(6500);pinPage.on('pageerror',e=>errors.push(e.message))
+  await pinPage.route('**/*',serve)
+  await pinPage.goto(authorBase+'#/docs?page=2');await pinPage.locator('.documents').waitFor()
+  assert.equal(await pinPage.locator('.pin-action').count(),0,'An unverified author has no pin actions')
+  await pinPage.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await pinPage.reload();await pinPage.locator('.pin-card').first().waitFor()
+  assert.deepEqual(await pinPage.locator('.results .card h2').allTextContents(),['置顶笔记 02','置顶笔记 01'])
+  const firstPin=pinPage.locator('.pin-card').filter({hasText:'置顶笔记 01'}).locator('.pin-action')
+  assert.equal(await firstPin.getAttribute('aria-pressed'),'false')
+  assert.equal(await firstPin.evaluate(button=>button.parentElement.querySelector(':scope > .card')?.tagName==='A' && !button.closest('a')),true,
+    'Pin controls must sit next to, not inside, the document link')
+  assert.equal(await firstPin.evaluate(button=>getComputedStyle(button).opacity),'0','Mouse actions are hidden before hover')
+  await firstPin.locator('..').hover()
+  await pinPage.waitForFunction(()=>getComputedStyle(document.querySelector('.pin-card:last-child .pin-action')).opacity==='1')
+  const beforePinUploads=uploads
+  await firstPin.click();await pinPage.waitForFunction(()=>document.querySelector('.pin-action[aria-pressed=true]'))
+  assert.equal(new URL(pinPage.url()).hash,'#/docs','Pinning from page two must show the pinned result on page one')
+  assert.equal(await pinPage.locator('.results .card h2').first().innerText(),'置顶笔记 01')
+  assert.equal(await pinPage.locator('.pinned-note').first().innerText(),'置顶')
+  assert.equal(await pinPage.locator('.pin-action[aria-pressed=true]').innerText(),'取消置顶')
+  assert.ok(await pinPage.locator('.pin-action[aria-pressed=true]').evaluate(button=>button===document.activeElement),
+    'Keyboard focus follows the reordered card')
+  assert.equal(uploads,beforePinUploads+1)
+  assert.equal(blobs.get(currentFiles().get('docs/pin-01.md')).toString().replace('pinned: true\n',''),pinSource.get('docs/pin-01.md'),
+    'Pinning must preserve unknown frontmatter, original dates, and the body')
+  await pinPage.reload();await pinPage.locator('.pin-action[aria-pressed=true]').waitFor()
+  await pinPage.goto(authorBase+'#/docs?page=2');await pinPage.locator('.pin-card').first().waitFor()
+  const secondPin=pinPage.locator('.pin-card').filter({hasText:'置顶笔记 02'}).locator('.pin-action')
+  await secondPin.focus()
+  await pinPage.waitForFunction(()=>getComputedStyle(document.activeElement).opacity==='1')
+  await pinPage.keyboard.press('Enter')
+  await pinPage.waitForFunction(()=>document.querySelector('.results .card h2')?.textContent==='置顶笔记 02')
+  assert.deepEqual((await pinPage.locator('.results .card h2').allTextContents()).slice(0,2),['置顶笔记 02','置顶笔记 01'],
+    'Pinned notes remain ordered by updated date')
+  const removePin=pinPage.locator('.pin-card').filter({hasText:'置顶笔记 02'}).locator('.pin-action')
+  await removePin.click()
+  await pinPage.waitForFunction(()=>document.querySelector('.results .card h2')?.textContent==='置顶笔记 01')
+  assert.ok(await pinPage.locator('.page-status').evaluate(status=>status===document.activeElement),
+    'If the unpinned card leaves the current page, focus moves to the result status')
+  assert.equal(blobs.get(currentFiles().get('docs/pin-02.md')).toString().replace('pinned: false\n',''),pinSource.get('docs/pin-02.md'))
+
+  await pinPage.goto(authorBase+'#/docs?page=2');await pinPage.locator('.pin-card').first().waitFor()
+  rejectPinWrite=true
+  await pinPage.locator('.pin-card').filter({hasText:'置顶笔记 03'}).locator('.pin-action').click()
+  await pinPage.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('503'))
+  assert.equal(await pinPage.locator('.pin-card').filter({hasText:'置顶笔记 03'}).locator('.pin-action').getAttribute('aria-pressed'),'false')
+  assert.equal(blobs.get(currentFiles().get('docs/pin-03.md')).toString(),pinSource.get('docs/pin-03.md'))
+  await pinPage.locator('.pin-card').filter({hasText:'置顶笔记 03'}).locator('.pin-action').click()
+  await pinPage.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('未发布的本地草稿'))
+  await pinPage.goto(authorBase+'#/drafts');await pinPage.locator('.manage .panel').waitFor()
+  const pendingPin=pinPage.locator('.manage .panel').filter({hasText:'置顶笔记 03'})
+  assert.match(await pendingPin.innerText(),/等待重试/)
+  await pinPage.reload();await pinPage.locator('.manage .panel').filter({hasText:'置顶笔记 03'}).waitFor()
+  await pinPage.locator('.manage .panel').filter({hasText:'置顶笔记 03'}).getByRole('button',{name:'重新提交'}).click()
+  await pinPage.waitForURL(authorBase+'#/docs/pin-03')
+  assert.equal(blobs.get(currentFiles().get('docs/pin-03.md')).toString().replace('pinned: true\n',''),pinSource.get('docs/pin-03.md'),
+    'Retry must use the original precise patch after reloading its draft')
+
+  await pinPage.goto(authorBase+'#/docs?page=2');await pinPage.locator('.pin-card').first().waitFor()
+  conflictPinWrite=true
+  await pinPage.locator('.pin-card').filter({hasText:'置顶笔记 04'}).locator('.pin-action').click()
+  await pinPage.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('冲突'))
+  assert.match(blobs.get(currentFiles().get('docs/pin-04.md')).toString(),/远端同时修改的正文/)
+  assert.doesNotMatch(blobs.get(currentFiles().get('docs/pin-04.md')).toString(),/pinned: true/)
+  assert.equal(await pinPage.locator('.pin-card').filter({hasText:'置顶笔记 04'}).locator('.pin-action').getAttribute('aria-pressed'),'false')
+  await pinPage.goto(authorBase+'#/drafts');await pinPage.locator('.manage .panel').filter({hasText:'置顶笔记 04'}).waitFor()
+  await pinPage.locator('.manage .panel').filter({hasText:'置顶笔记 04'}).getByRole('link',{name:'查看进度'}).click()
+  await pinPage.getByRole('button',{name:'放弃本次置顶'}).waitFor()
+  assert.equal(await pinPage.getByRole('button',{name:'取消本次提交，继续写'}).count(),0,
+    'A failed pin must not become an ordinary edit that discards custom YAML')
+  assert.equal(await pinPage.locator('.editor fieldset').evaluate(fieldset=>fieldset.disabled),true)
+  pinPage.once('dialog',dialog=>dialog.accept())
+  await pinPage.getByRole('button',{name:'放弃本次置顶'}).click()
+  await pinPage.waitForURL(authorBase+'#/docs')
+  assert.match(blobs.get(currentFiles().get('docs/pin-04.md')).toString(),/远端同时修改的正文/)
+  await pinPage.goto(authorBase+'#/drafts');await pinPage.locator('.manage').waitFor()
+  assert.equal(await pinPage.locator('.manage .panel').filter({hasText:'置顶笔记 04'}).count(),0)
+
+  const publicPins=await browser.newPage({viewport:{width:1280,height:850}})
+  publicPins.setDefaultTimeout(6500);publicPins.on('pageerror',e=>errors.push(e.message))
+  await publicPins.route('**/*',serve)
+  await publicPins.goto(base+'#/docs');await publicPins.locator('.results .card').first().waitFor()
+  assert.equal(await publicPins.locator('.results .card h2').first().innerText(),'置顶笔记 12','Readers wait for deployment')
+  assert.equal(await publicPins.locator('.pin-action').count(),0)
+  index.documents=pinEntries.map(entry=>({
+    ...entry,contentSha:currentFiles().get(entry.path),pinned:['pin-01','pin-03'].includes(entry.slug)
+  }))
+  index.sourceCommit=commit
+  await publicPins.reload();await publicPins.locator('.results .card').first().waitFor()
+  assert.deepEqual((await publicPins.locator('.results .card h2').allTextContents()).slice(0,3),
+    ['置顶笔记 03','置顶笔记 01','置顶笔记 12'])
+  assert.equal(await publicPins.locator('.results .pinned-note').count(),2)
+  assert.equal(await publicPins.locator('.pin-action').count(),0,'Public cards never expose a pin control')
+  await publicPins.goto(base+'#/docs?category=%E7%94%B2&tag=%E7%BD%AE%E9%A1%B6%E6%B5%8B%E8%AF%95&sort=words')
+  await publicPins.locator('.results .card').first().waitFor()
+  assert.deepEqual((await publicPins.locator('.results .card h2').allTextContents()).slice(0,3),
+    ['置顶笔记 03','置顶笔记 01','置顶笔记 11'],'Filtering and word-count sorting keep pinned results first')
+  await publicPins.goto(base+'#/docs?q=%E7%BD%AE%E9%A1%B6%E7%AC%94%E8%AE%B0&page=2')
+  await publicPins.locator('.results .card').first().waitFor()
+  assert.deepEqual(await publicPins.locator('.results .card h2').allTextContents(),['置顶笔记 04','置顶笔记 02'],
+    'Query matches are sorted before dividing results into pages')
+  await publicPins.goto(base+'#/');await publicPins.locator('.feed .card').first().waitFor()
+  assert.equal(await publicPins.locator('.feed .card h2').first().innerText(),'置顶笔记 03')
+  await publicPins.goto(base+'#/?year=2026&month=01');await publicPins.locator('.feed .card').first().waitFor()
+  assert.equal(await publicPins.locator('.feed .card h2').first().innerText(),'置顶笔记 03','Pinning does not move an archive month')
+  await publicPins.goto(base+'#/docs/pin-03');await publicPins.locator('.article-next').waitFor()
+  assert.equal(await publicPins.locator('.article-next').getAttribute('href'),'#/docs/pin-01')
+  await publicPins.close()
+
+  await pinPage.goto(authorBase+'#/docs');await pinPage.locator('.pin-card').first().waitFor()
+  for(const width of [320,390,768,1280]) {
+    await pinPage.setViewportSize({width,height:850})
+    assert.ok(await pinPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Pinned cards overflow at ${width}px`)
+    assert.ok(await pinPage.locator('.pin-action').first().evaluate(button=>{
+      const action=button.getBoundingClientRect(),card=button.closest('.pin-card').getBoundingClientRect()
+      return action.left>=card.left&&action.right<=card.right&&action.top>=card.top&&action.bottom<=card.bottom
+    }),`Pin action is outside its card at ${width}px`)
+  }
+  assert.equal(await pinPage.locator('.pin-card').filter({hasText:'置顶笔记 12'}).locator('.cover').count(),1,
+    'The card cover and pin control coexist')
+  const touchPins=await browser.newPage({viewport:{width:320,height:850},hasTouch:true,isMobile:true})
+  touchPins.setDefaultTimeout(6500);touchPins.on('pageerror',e=>errors.push(e.message))
+  await touchPins.route('**/*',serve)
+  await touchPins.goto(authorBase+'#/docs');await touchPins.locator('.documents').waitFor()
+  await touchPins.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await touchPins.reload();await touchPins.locator('.pin-action').first().waitFor()
+  assert.ok(await touchPins.evaluate(()=>matchMedia('(hover:none)').matches))
+  assert.equal(await touchPins.locator('.pin-action').first().evaluate(button=>getComputedStyle(button).opacity),'1')
+  assert.ok(await touchPins.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Touch pin control must not overflow at 320px')
+  await touchPins.locator('.pin-card').filter({hasText:'置顶笔记 01'}).locator('.pin-action').tap()
+  await touchPins.waitForFunction(()=>document.querySelectorAll('.pin-action[aria-pressed=true]').length===1)
+  assert.match(blobs.get(currentFiles().get('docs/pin-01.md')).toString(),/^pinned: false$/m)
+  await touchPins.close();await pinPage.close()
+
+  const edgePage=await browser.newPage({viewport:{width:1280,height:850}})
+  edgePage.setDefaultTimeout(6500);edgePage.on('pageerror',e=>errors.push(e.message))
+  await edgePage.route('**/*',serve)
+  await edgePage.addInitScript(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  const stalePath='docs/pin-05.md',stalePages=pagesDocs.get(stalePath)
+  const newerRemote=stalePages.replace('正文 置顶笔记 05','远端较新的正文 置顶笔记 05')
+  const freshSha=writeFixture(stalePath,newerRemote)
+  index.documents=index.documents.map(entry=>entry.path===stalePath?{...entry,contentSha:freshSha}:entry)
+  index.sourceCommit=commit
+  pagesDocs.set(stalePath,stalePages)
+  await edgePage.goto(authorBase+'#/docs');await edgePage.locator('.pin-card').first().waitFor()
+  const stalePin=edgePage.locator('.pin-card').filter({hasText:'置顶笔记 05'}).locator('.pin-action')
+  await stalePin.focus();await stalePin.click()
+  await edgePage.waitForFunction(()=>document.querySelector('.results .card h2')?.textContent==='置顶笔记 05')
+  assert.equal(blobs.get(currentFiles().get(stalePath)).toString().replace('pinned: true\n',''),newerRemote,
+    'Stale Pages Markdown must never replace the GitHub body described by the index SHA')
+  index.documents=index.documents.map(entry=>entry.path===stalePath?
+    {...entry,contentSha:currentFiles().get(stalePath),pinned:true}:entry.slug==='pin-01'?
+    {...entry,contentSha:currentFiles().get(entry.path),pinned:false}:entry)
+  const noDatePath='docs/pin-undated.md',noDateSource='---\ntitle: 没有日期的旧笔记\n---\n正文仍保留\n'
+  const noDateSha=writeFixture(noDatePath,noDateSource)
+  index.documents.push({...fixture('pin-undated','2026-01-13'),title:'没有日期的旧笔记',contentSha:noDateSha})
+  const nestedPath='docs/old/pin-06.md',nestedSource=pinSource.get('docs/pin-06.md')
+  const nestedSha=writeFixture(nestedPath,nestedSource)
+  index.documents.push({...fixture('pin-06','2026-01-14'),path:nestedPath,title:'旧目录里的笔记',contentSha:nestedSha})
+  index.sourceCommit=commit
+  await edgePage.reload();await edgePage.locator('.documents').waitFor()
+  const undated=edgePage.locator('.results .card').filter({hasText:'没有日期的旧笔记'})
+  assert.equal(await undated.count(),1)
+  const beforeUndated=uploads
+  const undatedPin=edgePage.locator('.pin-card').filter({hasText:'没有日期的旧笔记'}).locator('.pin-action')
+  await undatedPin.focus();await undatedPin.click()
+  await edgePage.waitForFunction(()=>document.querySelector('#notice')?.textContent.includes('缺少有效的创建或更新时间'))
+  assert.equal(uploads,beforeUndated,'Missing dates must fail before publishing or creating a retry draft')
+  assert.equal(blobs.get(currentFiles().get(noDatePath)).toString(),noDateSource)
+  assert.equal(await edgePage.locator('.documents').count(),1,'Missing dates must not break the document list')
+  const nested=edgePage.locator('.results .card').filter({hasText:'旧目录里的笔记'})
+  assert.equal(await nested.count(),1)
+  assert.equal(await nested.evaluate(card=>card.parentElement?.classList.contains('pin-card')),false,
+    'Unsupported nested paths must not offer a button that can pin a different flat document')
+  await edgePage.goto(authorBase+'#/drafts');await edgePage.locator('.manage').waitFor()
+  assert.equal(await edgePage.locator('.manage .panel').filter({hasText:'没有日期的旧笔记'}).count(),0)
+  await edgePage.close()
+
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, categories, search breadcrumbs, pagination, adjacent articles, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, categories, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
 finally {await browser.close()}

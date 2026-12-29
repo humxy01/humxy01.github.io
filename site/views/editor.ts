@@ -158,7 +158,10 @@ function workbench(d:Draft):Page {
   const save=button('发布',send,'btn primary',Send)
   const discard=d.baseSha?button('放弃本次修改',discardEdit,'btn discard-edit',Trash2):null
   const retry=button('重新提交',send,'btn primary',Send)
-  const continueEdit=button('取消本次提交，继续写',async()=>{
+  const continueEdit=d.pin?button('放弃本次置顶',async()=>{
+    if(!confirm('丢弃这份本地置顶任务？不会撤销已发生的 GitHub 提交；请先核对远端版本并下载备份。'))return
+    await abandonJob(d);await dropDraft(d.id,d.saved);location.replace('#/docs')
+  }):button('取消本次提交，继续写',async()=>{
     if(!confirm('取消未完成的发布并清理临时分支？本地草稿会保留。')) return
     await abandonJob(d); location.reload()
   })
@@ -166,18 +169,19 @@ function workbench(d:Draft):Page {
     const remote=await api()?.read(d.path)
     if(!remote) throw new Error('远端还没有这篇文档。')
     const area=el('textarea');area.readOnly=true;area.value=remote.markdown
-    const panel=el('section','sheet panel',el('h3','','GitHub 当前版本 · 请先复制需要保留的内容'),area,
-      button('保留本地正文，以此版本为修改基础',async()=>{
-        if(!confirm('请确认已核对差异。下一次发布将用合并后的本地正文替换此远端版本。'))return
-        await abandonJob(d);d.baseSha=remote.sha;await saveDraft(d);location.reload()
-      }))
+    const panel=el('section','sheet panel',el('h3','','GitHub 当前版本 · 请先复制需要保留的内容'),area)
+    if(d.pin) panel.append(el('p','muted','如需编辑正文，请先放弃置顶任务，再重新打开文档。'))
+    else panel.append(button('保留本地正文，以此版本为修改基础',async()=>{
+      if(!confirm('请确认已核对差异。下一次发布将用合并后的本地正文替换此远端版本。'))return
+      await abandonJob(d);d.baseSha=remote.sha;await saveDraft(d);location.reload()
+    }))
     compare.replaceWith(panel)
   },'ink')
   const recovery=el('div','row recovery',retry,continueEdit,compare)
   function lock(){
-    fields.disabled=busy||!!d.job;save.hidden=!!d.job;recovery.hidden=!d.job||busy
-    if(discard) discard.hidden=busy||!!d.job
-    if(d.job&&!busy) status.textContent=`等待重试 · 已上传 ${d.job.uploaded.length} 张图`
+    fields.disabled=busy||!!d.job||!!d.pin;save.hidden=!!d.job||!!d.pin;recovery.hidden=(!d.job&&!d.pin)||busy
+    if(discard) discard.hidden=busy||!!d.job||!!d.pin
+    if((d.job||d.pin)&&!busy) status.textContent=`等待重试 · 已上传 ${d.job?.uploaded.length??0} 张图`
   }
   async function discardEdit() {
     if(busy||processing||d.job) return toast('请等图片处理或提交完成。')

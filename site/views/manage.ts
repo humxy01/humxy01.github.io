@@ -68,11 +68,11 @@ export async function draftList():Promise<Page> {
   if(!items.length) node.append(el('p','sheet empty','这里没有没写完的笔记。'))
   for(const d of items) {
     const card=el('section','sheet panel',el('small','muted',`${kinds.note} · ${new Date(d.saved).toLocaleString('zh-CN')}`),el('h2','',d.meta.title||'未命名笔记'))
-    if(d.job) card.append(el('small','danger',`等待重试 · 已传 ${d.job.uploaded.length} 张图`))
+    if(d.job||d.pin) card.append(el('small','danger',`等待重试 · 已传 ${d.job?.uploaded.length??0} 张图`))
     if(d.move) card.append(el('small','danger',`移动待核对 · ${d.move.source} → ${d.move.target}`))
     const row=exportsFor(d)
     if(writer) {
-      if(!d.move) row.prepend(link(d.job?'查看进度':'继续写',`#/drafts/${d.id}`,'ink',Pencil))
+      if(!d.move) row.prepend(link(d.job||d.pin?'查看进度':'继续写',`#/drafts/${d.id}`,'ink',Pencil))
       row.prepend(button('重新提交',async()=>{
         const entry=await submit(d); location.hash=entry.path===config.aboutPath?'#/about':entry.deleted?'#/trash':`#/docs/${entry.slug}`
       },'ink',RotateCcw))

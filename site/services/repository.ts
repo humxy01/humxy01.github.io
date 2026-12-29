@@ -1,8 +1,11 @@
 import type { Snapshot, Entry, Draft, Delta, Attachment, CategoryJob } from '../types'
 import { categoryKey, categoryNames } from '../shared/categories'
+import { makeEntry,patchPinnedMarkdown } from '../shared/documents'
+import { documentPath } from '../shared/paths'
 import { authorEntry,config,github,ready,url } from '../config'
 import { api } from './auth'
 import * as store from './storage'
+import { makeDraft } from './drafts'
 import { publish } from './publisher'
 import { publishMove } from './trash'
 
@@ -47,7 +50,8 @@ let list = new Map<string,Entry>()
 let overlays:Delta[] = []
 let categoryQueue:CategoryJob[] = []
 export let offline = false
-export const articles = (deleted=false) => [...list.values()].filter(e=>e.path!==config.aboutPath && Boolean(e.deleted)===deleted).sort((a,b)=>Date.parse(b.updated)-Date.parse(a.updated))
+export const articles = (deleted=false) => [...list.values()].filter(e=>e.path!==config.aboutPath && Boolean(e.deleted)===deleted)
+  .sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || Date.parse(b.updated)-Date.parse(a.updated) || a.path.localeCompare(b.path))
 export const categories = () => categoryNames(snapshot.categories ?? [],articles().map(e=>e.category),categoryQueue.map(job=>job.name))
 export const pendingCategories = () => [...categoryQueue]
 export async function createCategory(name:string) {
@@ -148,13 +152,46 @@ export async function load(entry:Entry) {
   await store.setCache(entry.contentSha,text).catch(()=>{})
   return text
 }
+export async function setPinned(entry:Entry,pinned:boolean) {
+  const client=api()
+  if (!client) throw new Error('请先在作者模式验证令牌。')
+  if (entry.deleted || entry.path===config.aboutPath || !documentPath.test(entry.path)) throw new Error('只有路径有效的已发布文档可以置顶。')
+  const current=list.get(entry.path)
+  if (!current || current.contentSha!==entry.contentSha) throw new Error('文档已更新，请刷新后重试置顶。')
+  if (Boolean(current.pinned)===pinned) return current
+  if ((await store.drafts()).some(draft=>draft.path===entry.path)) {
+    throw new Error('这篇文档有未发布的本地草稿，请先处理草稿箱中的修改。')
+  }
+  const source=await client.read(entry.path)
+  if (!source || source.sha!==current.contentSha) throw new Error('GitHub 上的文档与当前索引不一致，请等待部署并刷新后重试置顶。')
+  const markdown=source.markdown
+  const patched=patchPinnedMarkdown(markdown,pinned)
+  const dated=makeEntry(entry.path,patched,source.sha)
+  if (!Number.isFinite(Date.parse(dated.created)) || !Number.isFinite(Date.parse(dated.updated))) {
+    throw new Error('这篇文档缺少有效的创建或更新时间，请先在文档头部补齐日期后再置顶。')
+  }
+  const draft=makeDraft('note',markdown,current)
+  draft.meta.updated=current.updated
+  draft.meta.pinned=pinned
+  draft.pin={markdown:patched,meta:structuredClone(draft.meta)}
+  return submit(draft)
+}
 export async function submit(draft:Draft, progress?:(s:string)=>void) {
-  if (!draft.job && !draft.move) draft.meta.updated = new Date().toISOString()
+  if (draft.pin && JSON.stringify(draft.meta)!==JSON.stringify(draft.pin.meta)) {
+    throw new Error('置顶任务的文档信息已改动，请先核对草稿，再放弃本次置顶。')
+  }
+  if (draft.pin) {
+    const dated=makeEntry(draft.path,draft.pin.markdown,draft.baseSha||'')
+    if (!Number.isFinite(Date.parse(dated.created)) || !Number.isFinite(Date.parse(dated.updated))) {
+      throw new Error('这篇文档缺少有效的创建或更新时间，请先在文档头部补齐日期后再置顶。')
+    }
+  }
+  if (!draft.job && !draft.move && !draft.pin) draft.meta.updated = new Date().toISOString()
   const delta = draft.move ? await publishMove(draft,api(),store.saveDraft) :
     await publish(draft,api(),async d=>{
       await store.saveDraft(d)
       if (d.job) progress?.(`提交中 · 已传 ${d.job.uploaded.length} 张图`)
-    })
+    },draft.pin?.markdown)
   delta.operationId = draft.id
   await store.finalize(draft,delta)
   if (delta.removedPath) list.delete(delta.removedPath)

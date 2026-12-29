@@ -1,14 +1,15 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Upload, X } from 'lucide'
+import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Pin, Upload, X } from 'lucide'
 import { authorEntry,config, github, profile, url } from '../config'
-import { button,date,el,icon,input,link,message,picture,tool, type Page } from '../components/ui'
+import { button,date,el,icon,input,link,message,picture,toast,tool, type Page } from '../components/ui'
 import { api } from '../services/auth'
 import { archiveYears, articlesInMonth, type ArchiveYear } from '../services/archive'
 import { importFile } from '../services/drafts'
-import { articles, categories, imageResolver } from '../services/repository'
+import { articles, categories, imageResolver, setPinned } from '../services/repository'
 import { search } from '../services/search'
 import { documentTrail } from '../shared/categories'
 import { cleanLegacyPreview } from '../shared/documents'
 import { pagination,pageSizes } from '../shared/pagination'
+import { documentPath } from '../shared/paths'
 import { kinds,type Entry } from '../types'
 
 function mark(text:string,q:string) {
@@ -29,6 +30,7 @@ export function card(e:Entry,src:(path:string)=>string,q='',snippet='',fromCateg
   if(e.language) head.append(el('code','language',e.language))
   if(e.category&&!q.trim()) head.append(el('small','muted',e.category))
   if(q.trim()) head.append(el('small','muted doc-path',documentTrail(e.category)))
+  if(e.pinned) head.append(el('small','pinned-note',icon(Pin,13),'置顶'))
   const footer=el('div','row meta')
   for(const tag of e.tags) footer.append(el('span','tag','#',mark(tag,q)))
   const amount=`${e.wordCount.toLocaleString()} 字${e.imageCount?` · ${e.imageCount} 张图`:''}`
@@ -123,7 +125,8 @@ export function home(params=new URLSearchParams()):Page {
   return {node,dispose:images.release}
 }
 export function documents(params:URLSearchParams):Page {
-  const all=articles(), images=imageResolver()
+  let all=articles()
+  const images=imageResolver()
   const title=el('div','row heading',icon(FileText,25),el('h1','','文档'),el('span','count',`共 ${all.length} 篇`))
   let dialog:HTMLDialogElement|null=null, pending:AbortController|null=null
   function closeImport(restoreFocus=true) {
@@ -221,13 +224,39 @@ export function documents(params:URLSearchParams):Page {
     history.replaceState(null,'',`#/docs${params.size?'?'+params:''}`)
     draw()
   }
+  function resultCard(entry:Entry,q:string,snippet:string) {
+    const item=card(entry,images.src,q,snippet)
+    if(!api()||entry.deleted||entry.path===config.aboutPath||!documentPath.test(entry.path)) return item
+    const wrapper=el('div','pin-card',item)
+    const wasPinned=Boolean(entry.pinned)
+    const control=button(wasPinned?'取消置顶':'置顶',async()=>{
+      await setPinned(entry,!wasPinned)
+      all=articles()
+      if(!wasPinned) params.delete('page')
+      draw()
+      const replacement=[...results.querySelectorAll<HTMLButtonElement>('.pin-action')]
+        .find(button=>button.dataset.path===entry.path)
+      if(replacement) replacement.focus({preventScroll:true})
+      else {
+        const status=pager.querySelector<HTMLElement>('.page-status')
+        if(status) {status.tabIndex=-1;status.focus({preventScroll:true})}
+      }
+      toast(wasPinned?'已取消置顶。':'已置顶，公开读者将在部署后看到。')
+    },'pin-action',Pin)
+    control.dataset.path=entry.path
+    control.title=wasPinned?`取消置顶《${entry.title}》`:`置顶《${entry.title}》`
+    control.setAttribute('aria-label',`${wasPinned?'取消置顶':'置顶'}《${entry.title}》`)
+    control.setAttribute('aria-pressed',String(wasPinned))
+    wrapper.append(control)
+    return wrapper
+  }
   function draw() {
     const q=params.get('q')?.trim()||''
     const hits=search(all,params), state=pagination(hits.length,params)
     params=state.params
     const current=`#/docs${params.size?'?'+params:''}`
     if(location.hash!==current) history.replaceState(null,'',current)
-    results.replaceChildren(...hits.slice(state.start,state.end).map(h=>card(h.entry,images.src,q,h.snippet)))
+    results.replaceChildren(...hits.slice(state.start,state.end).map(h=>resultCard(h.entry,q,h.snippet)))
     if(!hits.length) results.append(all.length?el('p','sheet empty','没翻到这篇，换个关键词或清空筛选试试。'):empty())
     const size=el('select');size.setAttribute('aria-label','每页篇数')
     for(const value of pageSizes)size.add(new Option(String(value),String(value)))

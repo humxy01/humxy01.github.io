@@ -15,7 +15,8 @@ export function makeDraft(type:Kind='note',raw?:string,entry?:Entry,about=false)
   const slug=entry?.slug || (about ? config.aboutPath.slice(5,-3) : `${stamp.slice(0,10)}-${id.slice(0,8)}`)
   const fields=parsed.meta
   const meta:Meta={slug, type,category:fields.category||'',tags:fields.tags||[],created:entry?.created||stamp,updated:stamp,
-    title:raw!==undefined?fields.title||entry?.title||'':about?'关于这里':'',summary:raw!==undefined?fields.summary||'':'',deleted:entry?.deleted||false}
+    title:raw!==undefined?fields.title||entry?.title||'':about?'关于这里':'',summary:raw!==undefined?fields.summary||'':'',
+    deleted:entry?.deleted||false,pinned:fields.pinned??entry?.pinned??false}
   return {id,meta,body:parsed.body,path:about?config.aboutPath:`docs/${slug}.md`,baseSha:entry?.contentSha,attachments:[],saved:0}
 }
 export async function start(d:Draft,signal?:AbortSignal) {
@@ -48,7 +49,7 @@ export async function abandonJob(draft:Draft) {
   await saveDraft(draft)
 }
 export function download(draft:Draft,zip=false) {
-  const md=draft.move?.markdown || draft.job?.markdown || serialize(draft.meta,draft.body)
+  const md=draft.move?.markdown || draft.job?.markdown || draft.pin?.markdown || serialize(draft.meta,draft.body)
   if(!zip) return fileDownload(new Blob([md],{type:'text/markdown;charset=utf-8'}),`${draft.meta.slug}.md`)
   return exportArchive(draft,md)
 }

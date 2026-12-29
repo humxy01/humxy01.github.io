@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { Draft } from '../site/types'
-import { serialize } from '../site/shared/documents'
+import { patchPinnedMarkdown, serialize } from '../site/shared/documents'
 import { GitHub } from '../site/services/github'
 import { cancel, publish } from '../site/services/publisher'
 
@@ -117,6 +117,63 @@ it('retries a transient 409 with the original SHA, preserves updated and skips u
   expect(delta.attachments).toEqual([])
   expect(await publish(d, api, save)).toEqual(delta)
   expect(writes).toHaveLength(2)
+})
+
+it('publishes a pinned metadata patch without rewriting unknown fields, dates, or body', async () => {
+  const original = '---\ntitle: 关于\nupdated: 2026-02-01\nextra: unchanged\n---\n正文\n'
+  const patched = patchPinnedMarkdown(original, true)
+  const { api, files, writes } = github({ [path]: original })
+  const d = draft('正文\n')
+  d.baseSha = blobSha(original)
+  d.meta.pinned = true
+  const delta = await publish(d, api, save, patched)
+  expect(files()[path]).toBe(patched)
+  expect(delta.entry).toMatchObject({ pinned: true, updated: '2026-02-01' })
+  expect(delta.markdown).toBe(patched)
+  expect(await publish(d, api, save, patched)).toEqual(delta)
+  expect(writes).toHaveLength(1)
+  await expect(publish(draft('改了正文'), api, save, patched)).rejects.toThrow(/置顶修改与原文不一致/)
+})
+
+it('rejects a pin patch from stale Pages text even when the index SHA matches GitHub', async () => {
+  const stale = '---\ntitle: 关于\nupdated: 2026-02-01\n---\n旧正文'
+  const fresh = '---\ntitle: 关于\nupdated: 2026-02-01\n---\n远端新正文'
+  const { api, files, writes } = github({ [path]: fresh })
+  const d = draft('旧正文')
+  d.baseSha = blobSha(fresh)
+  d.meta.pinned = true
+  await expect(publish(d, api, save, patchPinnedMarkdown(stale, true))).rejects.toThrow(/冲突/)
+  expect(files()[path]).toBe(fresh)
+  expect(writes).toEqual([])
+})
+
+it('pins Markdown with missing image references using one contents write', async () => {
+  const original = '---\ntitle: 关于\ncreated: 2026-01-01\n---\n![旧图](../assets/2025/demo/example.svg)\n'
+  const { api, files, writes } = github({ [path]: original })
+  const d = draft('![旧图](../assets/2025/demo/example.svg)\n')
+  d.attachments = []
+  d.baseSha = blobSha(original)
+  d.meta.pinned = true
+  const patched = patchPinnedMarkdown(original, true)
+  expect((await publish(d, api, save, patched)).entry.pinned).toBe(true)
+  expect(files()[path]).toBe(patched)
+  expect(writes).toEqual([`PUT /contents/${path}`])
+})
+
+it('does not overwrite a concurrently changed document during a pinned update', async () => {
+  const original = '---\ntitle: 关于\n---\n正文'
+  const { api, hook, commit, files } = github({ [path]: original })
+  const d = draft('正文')
+  d.meta.pinned = true
+  d.baseSha = blobSha(original)
+  hook.before = method => {
+    if (method === 'PUT') {
+      commit('main', path, '别人在编辑')
+      return new Response(null, { status: 409 })
+    }
+  }
+  await expect(publish(d, api, save, patchPinnedMarkdown(original, true))).rejects.toThrow(/冲突/)
+  expect(files()[path]).toBe('别人在编辑')
 })
 
 it.each([true, false])('does not overwrite a concurrent edit after a 409 (existing: %s)', async existing => {
