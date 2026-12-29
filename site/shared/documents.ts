@@ -123,6 +123,23 @@ export function cleanLegacyPreview(text: string, clipped = false): string {
 const parser = new MarkdownIt({ html: false })
 parser.validateLink = () => true
 
+export function firstH1(body: string): string {
+  const tokens = parser.parse(body, {})
+  for (const [index, token] of tokens.entries()) {
+    if (token.type !== 'heading_open' || token.tag !== 'h1') continue
+    const inline = tokens[index + 1]
+    if (inline?.type !== 'inline') continue
+    const label = (inline.children ?? []).map(child => {
+      if (child.type === 'text' || child.type === 'code_inline') return child.content
+      if (child.type === 'image') return child.content
+      return child.type === 'softbreak' || child.type === 'hardbreak' ? ' ' : ''
+    }).join('')
+    const title = cleanHeadingFont(label).replace(/\s+/g, ' ').trim()
+    if (title) return title
+  }
+  return ''
+}
+
 function inspect(body: string) {
   if (/data:image\//i.test(body)) throw new Error('请上传图片，不要内嵌 data: 图片')
   const images = new Set<string>()

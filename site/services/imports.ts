@@ -1,4 +1,6 @@
 import DOMPurify from 'dompurify'
+import MarkdownIt from 'markdown-it'
+import { parse } from '../shared/documents'
 
 export type ImportFormat = 'md' | 'txt' | 'docx'
 export interface ImportedDocument { format: ImportFormat; body: string; warning?: string }
@@ -7,6 +9,28 @@ const textLimit = 2 * 1024 * 1024
 const docxLimit = 8 * 1024 * 1024
 const allowedTags = ['p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'strong', 'em',
   'blockquote', 'pre', 'code', 'a', 'table', 'thead', 'tbody', 'tr', 'th', 'td']
+const htmlBlocks = new MarkdownIt({ html: true })
+const standaloneH1 = /^( {0,3})<h1\b[^<>]*>([^<>]*)<\/h1>[ \t]*$/i
+
+function normalizeHeadings(markdown: string): string {
+  const normalized = markdown.replace(/^\u{FEFF}/u, '').replace(/\r\n?/g, '\n')
+  const { body } = parse(markdown)
+  const prefix = normalized.slice(0, normalized.length - body.length)
+  const lines = body.split('\n')
+  let changed = false
+  for (const token of htmlBlocks.parse(body, {})) {
+    if (token.type !== 'html_block' || !token.map) continue
+    const i = token.map[0]
+    const match = standaloneH1.exec(lines[i] ?? '')
+    if (!match) continue
+    const text = new DOMParser().parseFromString(`<h1>${match[2]}</h1>`, 'text/html')
+      .body.textContent?.replace(/\s+/g, ' ').trim()
+    if (!text) continue
+    lines[i] = `${match[1]}# ${text.replace(/[\\`*_{}\[\]()#+.!|<>~-]/g, '\\$&')}`
+    changed = true
+  }
+  return changed ? prefix + lines.join('\n') : markdown
+}
 
 export async function convertDocument(file: File): Promise<ImportedDocument> {
   const format = /\.(md|txt|docx)$/i.exec(file.name)?.[1]?.toLowerCase() as ImportFormat | undefined
@@ -18,7 +42,7 @@ export async function convertDocument(file: File): Promise<ImportedDocument> {
     try { body = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()) }
     catch { throw new Error('只能导入 UTF-8 编码的文本文件。') }
     if (!body.trim()) throw new Error('文件没有可导入的正文。')
-    return { format, body }
+    return { format, body: format === 'md' ? normalizeHeadings(body) : body }
   }
 
   const bytes = await file.arrayBuffer()

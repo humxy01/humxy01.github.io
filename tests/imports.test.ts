@@ -3,7 +3,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { describe, expect, it } from 'vitest'
 import { convertDocument, wordToMarkdown } from '../site/services/imports'
 import { makeDraft } from '../site/services/drafts'
-import { makeEntry } from '../site/shared/documents'
+import { firstH1, makeEntry } from '../site/shared/documents'
 
 const asFile = (name: string, content: string | Uint8Array): File => {
   const bytes = typeof content === 'string' ? new TextEncoder().encode(content) : content
@@ -42,6 +42,29 @@ describe('browser document import', () => {
     await expect(convertDocument(asFile('short.docx', 'x'))).rejects.toThrow(/格式不正确/)
   })
 
+  it('turns a standalone imported HTML H1 into a real heading without enabling raw HTML', async () => {
+    const source = '---\ntitle: 明确标题\nsummary: <h1>元数据</h1>\n---\n' +
+      '<h1 id="TbcMh">安装指定版本的openclaw</h1>\n正文\n\n' +
+      '```html\n<h1 id="code">代码示例</h1>\n```\n\n' +
+      '    <h1>缩进代码</h1>\n\n\\<h1>字面标签</h1>\n\n' +
+      '<pre>\n<h1 id="inside">嵌套原文</h1>\n</pre>\n\n' +
+      '<h1 onclick="alert(1)">安全 &amp; 标题 *原样*</h1>\n\n' +
+      '<h1><img src=x onerror=alert(1)>复杂标签</h1>'
+    const { body } = await convertDocument(asFile('test.md', source))
+    expect(body).toContain('summary: <h1>元数据</h1>')
+    expect(body).toContain('# 安装指定版本的openclaw\n正文')
+    expect(body).toContain('```html\n<h1 id="code">代码示例</h1>\n```')
+    expect(body).toContain('    <h1>缩进代码</h1>')
+    expect(body).toContain('\\<h1>字面标签</h1>')
+    expect(body).toContain('<pre>\n<h1 id="inside">嵌套原文</h1>\n</pre>')
+    expect(body).toContain('# 安全 & 标题 \\*原样\\*')
+    expect(body).toContain('<h1><img src=x onerror=alert(1)>复杂标签</h1>')
+    expect(firstH1(makeDraft('note', body).body)).toBe('安装指定版本的openclaw')
+    expect(firstH1('## 二级标题\n\n```\n# 代码\n```\n\n# 真正标题')).toBe('真正标题')
+    expect(firstH1('## 只有二级标题')).toBe('')
+    expect((await convertDocument(asFile('plain.txt', '<h1>普通文字</h1>'))).body).toBe('<h1>普通文字</h1>')
+  })
+
   it('keeps pin state when importing or editing an existing note', () => {
     const source='---\ntitle: 已置顶\npinned: true\n---\n正文'
     const entry=makeEntry('docs/pinned.md',source,'sha')
@@ -57,7 +80,8 @@ describe('browser document import', () => {
     expect(imported.format).toBe('docx')
     expect(imported.body).toContain('第一段')
     expect(imported.body).toContain('第二段')
-    expect(imported.body).toContain('标题')
+    expect(imported.body).toContain('# 标题')
+    expect(firstH1(imported.body)).toBe('标题')
     expect(imported.body).not.toMatch(/<script|data:image|javascript:/i)
   })
 

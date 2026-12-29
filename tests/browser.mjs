@@ -407,7 +407,8 @@ try {
   }
   await page.setViewportSize({width:1280,height:850})
   const imports=[
-    {index:0,extension:'md',name:'导入 Markdown.md',contents:Buffer.from('---\ntitle: 导入的笔记\ndeleted: true\ndeletedAt: 2020-01-01T00:00:00.000Z\n---\nMD 正文'),body:'MD 正文',title:'导入的笔记'},
+    {index:0,extension:'md',name:'导入 Markdown.md',contents:Buffer.from('---\ntitle: 导入的笔记\ndeleted: true\ndeletedAt: 2020-01-01T00:00:00.000Z\n---\n# 正文一级标题\nMD 正文'),body:'MD 正文',title:'导入的笔记'},
+    {index:0,extension:'md',name:'正文标题.md',contents:Buffer.from('# 普通一级标题\n\n正文'),body:'# 普通一级标题',title:'普通一级标题'},
     {index:1,extension:'txt',name:'纯文本.txt',contents:Buffer.from('TXT 正文'),body:'TXT 正文',title:'纯文本'},
     {index:2,extension:'docx',name:'Word 文档.docx',contents:Buffer.from(docx),body:'Word 导入成功',title:'Word 文档'}
   ]
@@ -1649,7 +1650,30 @@ try {
   assert.equal(await edgePage.locator('.manage .panel').filter({hasText:'没有日期的旧笔记'}).count(),0)
   await edgePage.close()
 
+  await page.setViewportSize({width:1280,height:850})
+  await go('#/docs')
+  await page.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await page.reload();await page.locator('#import-toggle').click()
+  await page.locator('.import-option').first().click()
+  await page.locator('.import-dialog input[type=file]').setInputFiles({
+    name:'openclaw安装指定版本.md',mimeType:'text/markdown',
+    buffer:Buffer.from('---\ncategory: H1验收\n---\n<h1 id="TbcMh">安装指定版本的openclaw</h1>\n\n## 安装步骤\n正文')
+  })
+  await page.locator('.editor .preview .prose h1').waitFor()
+  const importedBody=await page.locator('.work textarea').inputValue()
+  assert.match(importedBody,/^# 安装指定版本的openclaw$/m)
+  assert.doesNotMatch(importedBody,/<h1\b/i)
+  assert.equal(await page.locator('.title').inputValue(),'安装指定版本的openclaw')
+  assert.equal(await page.locator('.editor .category-field select').inputValue(),'H1验收')
+  assert.equal(await page.locator('.preview .prose h1').getAttribute('data-outline-label'),'安装指定版本的openclaw')
+  await page.reload();await page.locator('.editor .preview .prose h1').waitFor()
+  assert.equal(await page.locator('.title').inputValue(),'安装指定版本的openclaw')
+  await page.locator('.editor-head .primary').click();await page.locator('.reading .prose h1').waitFor()
+  assert.equal(await page.locator('.reading > h1').innerText(),'安装指定版本的openclaw')
+  assert.deepEqual(await page.locator('.toc .toc-label').allTextContents(),['安装指定版本的openclaw','安装步骤'])
+  assert.match([...pagesDocs.values()].at(-1),/^title: 安装指定版本的openclaw$/m)
+
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
 finally {await browser.close()}

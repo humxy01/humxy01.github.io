@@ -1,5 +1,5 @@
 import { config,github,repoURL,ready } from '../config'
-import { parse,serialize } from '../shared/documents'
+import { firstH1,parse,serialize } from '../shared/documents'
 import { type Entry,type Draft,type Kind,type Meta } from '../types'
 import { dropDraft,getDraft,saveDraft } from './storage'
 import { load } from './repository'
@@ -32,6 +32,7 @@ export async function importFile(file:File,signal?:AbortSignal) {
   if(signal?.aborted)return
   const draft=format==='md' ? makeDraft('note',body) : makeDraft('note','')
   if(format!=='md') draft.body=body
+  if(format!=='txt') draft.meta.title ||= firstH1(draft.body).slice(0,120)
   draft.meta.title ||= file.name.replace(/\.(?:md|txt|docx)$/i,'').slice(0,120)
   await start(draft,signal)
   if(warning&&!signal?.aborted)toast(warning)
