@@ -28,12 +28,15 @@ export async function start(d:Draft,signal?:AbortSignal) {
 }
 export async function importFile(file:File,signal?:AbortSignal) {
   if(!api()) throw new Error('请先在设置中启用作者模式。')
-  const {format,body,warning}=await convertDocument(file)
+  const lake=file.name.toLowerCase().endsWith('.lake') ? makeDraft('note','') : undefined
+  const {format,body,warning,title,attachments}=await convertDocument(file,lake ? {slug:lake.meta.slug,signal} : undefined)
   if(signal?.aborted)return
-  const draft=format==='md' ? makeDraft('note',body) : makeDraft('note','')
+  const draft=format==='md' ? makeDraft('note',body) : lake||makeDraft('note','')
   if(format!=='md') draft.body=body
+  draft.attachments=attachments||[]
+  if(format==='lake') draft.meta.title=title||''
   if(format!=='txt') draft.meta.title ||= firstH1(draft.body).slice(0,120)
-  draft.meta.title ||= file.name.replace(/\.(?:md|txt|docx)$/i,'').slice(0,120)
+  draft.meta.title ||= file.name.replace(/\.(?:md|txt|docx|lake)$/i,'').slice(0,120)
   await start(draft,signal)
   if(warning&&!signal?.aborted)toast(warning)
 }

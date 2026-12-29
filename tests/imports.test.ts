@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { zipSync, strToU8 } from 'fflate'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { convertDocument, wordToMarkdown } from '../site/services/imports'
 import { makeDraft } from '../site/services/drafts'
 import { firstH1, makeEntry } from '../site/shared/documents'
@@ -20,6 +20,10 @@ function docx(body: string) {
 }
 
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+const lakeSource = 'https://cdn.nlark.com/yuque/0/2026/png/sample.png'
+const lakeCard = (src = lakeSource, metadata: Record<string, unknown> = {}) => `<card type="inline" name="image" value="data:${encodeURIComponent(JSON.stringify({src,name:'image.png',status:'done',style:'none',rotation:0,crop:[0,0,1,1],...metadata}))}"></card>`
+const lake = (body: string, title = 'lake测试正文') => `<!doctype lake><title>${title}</title><meta name="doc-version" content="1" />${body}`
+const png = new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1])
 
 describe('browser document import', () => {
   it('keeps Markdown and UTF-8 plain text, but rejects unknown formats and invalid encoding', async () => {
@@ -63,6 +67,103 @@ describe('browser document import', () => {
     expect(firstH1('## 二级标题\n\n```\n# 代码\n```\n\n# 真正标题')).toBe('真正标题')
     expect(firstH1('## 只有二级标题')).toBe('')
     expect((await convertDocument(asFile('plain.txt', '<h1>普通文字</h1>'))).body).toBe('<h1>普通文字</h1>')
+  })
+
+  it('imports the supplied Lake structure as ordered text, title and a local image attachment', async () => {
+    const fetchImage = vi.fn(async () => new Response(png, { headers: { 'content-type': 'image/png' } }))
+    vi.stubGlobal('fetch', fetchImage)
+    vi.stubGlobal('createImageBitmap', async () => ({width:483,height:280,close() {}}))
+    try {
+      const source = lake(`<p data-lake-id="p"><span id="text">测试图片</span></p><p>${lakeCard()}</p>`)
+      const imported = await convertDocument(asFile('测试.lake', source), {slug:'lake-demo'})
+      expect(imported.format).toBe('lake')
+      expect(imported.title).toBe('lake测试正文')
+      expect(imported.body).toMatch(/^测试图片\s+!\[图片\]\(\.\.\/assets\/\d{4}\/lake-demo\/img-[\w-]+\.png\)$/)
+      expect(imported.body).not.toMatch(/<card|data:|cdn\.nlark\.com|data-lake-id/i)
+      expect(imported.attachments).toHaveLength(1)
+      expect(imported.attachments![0].blob.size).toBe(png.length)
+      expect(imported.attachments![0].path).toMatch(/^assets\/\d{4}\/lake-demo\/img-[\w-]+\.png$/)
+      expect(fetchImage).toHaveBeenCalledWith(lakeSource, expect.objectContaining({mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'}))
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('preserves semantic Lake headings, drops executable HTML, and de-duplicates repeated images', async () => {
+    const fetchImage = vi.fn(async () => new Response(png, { headers: { 'content-type': 'image/png' } }))
+    vi.stubGlobal('fetch', fetchImage)
+    vi.stubGlobal('createImageBitmap', async () => ({width:200,height:100,close() {}}))
+    try {
+      const source = lake(`<h1 onclick="alert(1)">安全 &amp; 标题</h1><p><a href="javascript:alert(1)">链接</a></p><script>alert(2)</script><p>${lakeCard()}</p><p>${lakeCard()}</p>`, '')
+      const imported = await convertDocument(asFile('标题.lake', source), {slug:'lake-demo'})
+      expect(imported.title).toBe('')
+      expect(imported.body).toContain('# 安全 & 标题')
+      expect(imported.body).toContain('链接')
+      expect(imported.body).not.toMatch(/onclick|javascript:|alert\(|<script|<h1>/i)
+      expect(imported.body?.match(/!\[图片\]/g)).toHaveLength(2)
+      expect(imported.attachments).toHaveLength(1)
+      expect(fetchImage).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('preserves Lake code languages and ordered-list starting numbers', async () => {
+    const result = await convertDocument(asFile('format.lake', lake('<pre><code class="language-ts">const n = 1</code></pre><ol start="4"><li>四</li><li>五</li></ol>')))
+    expect(result.body).toMatch(/```ts\nconst n = 1\n```/)
+    expect(result.body).toMatch(/4\. +四\n5\. +五/)
+  })
+
+  it('rejects unknown Lake syntax and unsafe image sources instead of silently losing cards', async () => {
+    await expect(convertDocument(asFile('wrong.lake', '<p>普通 HTML</p>'))).rejects.toThrow(/Lake 文件格式/)
+    await expect(convertDocument(asFile('empty.lake', lake('')))).rejects.toThrow(/没有可导入的正文/)
+    await expect(convertDocument(asFile('card.lake', lake('<card name="video" type="inline"></card>')))).rejects.toThrow(/尚未支持的卡片/)
+    await expect(convertDocument(asFile('nested.lake', lake(lakeCard().replace('</card>','<span>额外内容</span></card>'))))).rejects.toThrow(/嵌套内容尚未支持/)
+    await expect(convertDocument(asFile('selfclosing.lake', lake(`<p>${lakeCard().replace('></card>', '/>')}正文不能丢失</p>`)), {slug:'demo'})).rejects.toThrow(/嵌套内容尚未支持/)
+    await expect(convertDocument(asFile('crop.lake', lake(lakeCard(lakeSource, {crop:[0.2,0,1,1]}))), {slug:'demo'})).rejects.toThrow(/裁剪或旋转/)
+    await expect(convertDocument(asFile('rotate.lake', lake(lakeCard(lakeSource, {rotation:90}))), {slug:'demo'})).rejects.toThrow(/裁剪或旋转/)
+    await expect(convertDocument(asFile('style.lake', lake(lakeCard(lakeSource, {style:'custom'}))), {slug:'demo'})).rejects.toThrow(/裁剪或旋转/)
+    await expect(convertDocument(asFile('svg.lake', lake('<p>文字<svg><circle cx="4" cy="4" r="3"/></svg></p>')))).rejects.toThrow(/图形或嵌入内容/)
+    await expect(convertDocument(asFile('table.lake', lake('<table><tr><td rowspan="2">甲</td><td>乙</td></tr><tr><td>丙</td></tr></table>')))).rejects.toThrow(/合并单元格/)
+    await expect(convertDocument(asFile('link.lake', lake('<p><a href="#section">跳到下文</a></p>')))).rejects.toThrow(/目录锚点链接/)
+    await expect(convertDocument(asFile('bad.lake', lake('<card name="image" type="inline" value="data:%7Bbroken"></card>')))).rejects.toThrow(/卡片数据不正确/)
+    await expect(convertDocument(asFile('html.lake', lake('<img src="https://cdn.nlark.com/pic.png">')))).rejects.toThrow(/尚未支持的图片/)
+    await expect(convertDocument(asFile('remote.lake', lake(`<p>${lakeCard('https://example.com/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/语雀 CDN/)
+    await expect(convertDocument(asFile('port.lake', lake(`<p>${lakeCard('https://cdn.nlark.com:8443/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/语雀 CDN/)
+    await expect(convertDocument(asFile('credentials.lake', lake(`<p>${lakeCard('https://name:secret@cdn.nlark.com/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/语雀 CDN/)
+    await expect(convertDocument(asFile('plain.lake', lake(`<p>${lakeCard()}</p>`)))).rejects.toThrow(/本地草稿/)
+    await expect(convertDocument(asFile('broken.lake', new Uint8Array([0xff])))).rejects.toThrow(/UTF-8/)
+    await expect(convertDocument(asFile('large.lake', new Uint8Array(2*1024*1024+1)))).rejects.toThrow(/过大/)
+  })
+
+  it('rejects failed, oversized and falsely typed Lake image responses', async () => {
+    vi.stubGlobal('createImageBitmap', async () => ({width:10,height:10,close() {}}))
+    const file = asFile('image.lake', lake(`<p>${lakeCard()}</p>`))
+    try {
+      vi.stubGlobal('fetch', async () => { throw new TypeError('CORS blocked') })
+      await expect(convertDocument(file, {slug:'demo'})).rejects.toThrow(/跨域/)
+      vi.stubGlobal('fetch', async () => new Response(new Uint8Array(5*1024*1024+1)))
+      await expect(convertDocument(file, {slug:'demo'})).rejects.toThrow(/超过允许的下载大小/)
+      vi.stubGlobal('fetch', async () => new Response(png, { headers: { 'content-type': 'text/html' } }))
+      await expect(convertDocument(file, {slug:'demo'})).rejects.toThrow(/实际格式与响应类型不一致/)
+      vi.stubGlobal('fetch', async () => new Response(new Uint8Array([60,104,116,109,108]), { headers: { 'content-type': 'image/png' } }))
+      await expect(convertDocument(file, {slug:'demo'})).rejects.toThrow(/不是有效的 PNG/)
+      const huge = png.slice()
+      huge.set([0,0,32,1], 16)
+      vi.stubGlobal('fetch', async () => new Response(huge, { headers: { 'content-type': 'image/png' } }))
+      await expect(convertDocument(file, {slug:'demo'})).rejects.toThrow(/像素尺寸过大/)
+      vi.stubGlobal('fetch', async () => new Response(png.subarray(0,16), { headers: { 'content-type': 'image/png' } }))
+      await expect(convertDocument(file, {slug:'demo'})).rejects.toThrow(/缺少有效尺寸/)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('cancels a pending Lake image request', async () => {
+    const controller = new AbortController()
+    vi.stubGlobal('fetch', (_url: string, {signal}: RequestInit) => new Promise((_resolve,reject) => {
+      signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    }))
+    try {
+      const pending = convertDocument(asFile('image.lake', lake(`<p>${lakeCard()}</p>`)), {slug:'demo',signal:controller.signal})
+      await new Promise(resolve => setTimeout(resolve, 0))
+      controller.abort()
+      await expect(pending).rejects.toThrow(/取消导入/)
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('keeps pin state when importing or editing an existing note', () => {

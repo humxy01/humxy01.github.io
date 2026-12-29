@@ -16,6 +16,11 @@ const errors=[]
 page.on('pageerror',e=>errors.push(e.message))
 const pathOf=url=>new URL(url).pathname
 const hash=data=>createHash('sha1').update(data).digest('hex')
+const lakeImageURL='https://cdn.nlark.com/yuque/0/2026/png/sample.png'
+const lakeImage=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjYGBg+A8AAQQBAHAgZQsAAAAASUVORK5CYII=','base64')
+const lakeCard=`<card type="inline" name="image" value="data:${encodeURIComponent(JSON.stringify({src:lakeImageURL,name:'image.png',status:'done'}))}"></card>`
+const lakeDocument=`<!doctype lake><title>湖泊测试笔记</title><meta name="doc-version" content="1" /><p data-lake-id="sample"><span>测试图片</span></p><p>${lakeCard}</p>`
+let lakeImageStatus=200, lakeFetches=0
 const docx=zipSync({
   '[Content_Types].xml':strToU8('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
   '_rels/.rels':strToU8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
@@ -24,6 +29,7 @@ const docx=zipSync({
 let commit=hash('before'), uploads=0, rejectCategoryWrite=false, rejectPinWrite=false, conflictPinWrite=false
 const initialTree=hash('initial tree')
 const blobs=new Map(), trees=new Map([[initialTree,new Map()]]), commits=new Map([[commit,{tree:initialTree,parents:[]}]])
+const stageRefs=new Map()
 const pagesDocs=new Map(), treeWrites=[], commitWrites=[], refWrites=[]
 const blobSha=bytes=>hash(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes]))
 const currentFiles=()=>trees.get(commits.get(commit).tree)
@@ -53,9 +59,31 @@ const serve=async r=>{
     return r.fulfill({path:'dist/'+file,contentType:types[file.split('.').at(-1)]})
   }
   if(url.startsWith('https://github.com/reader-fixture.png'))return r.fulfill({status:404})
+  if(url===lakeImageURL) {
+    lakeFetches++
+    assert.equal(req.method(),'GET')
+    assert.equal(req.headers().authorization,undefined,'CDN must never receive the author token')
+    assert.equal(req.headers().cookie,undefined)
+    assert.equal(req.headers().referer,undefined)
+    return lakeImageStatus===200 ? r.fulfill({body:lakeImage,contentType:'image/png',headers:{'access-control-allow-origin':'*'}}) :
+      r.fulfill({status:lakeImageStatus,headers:{'access-control-allow-origin':'*'}})
+  }
   if(!url.startsWith('https://api.github.com/repos/reader-fixture/notes'))return r.abort()
   if(path.endsWith('/notes'))return r.fulfill({json:{permissions:{push:true}}})
   if(path.endsWith('/git/ref/heads/main'))return r.fulfill({json:{object:{sha:commit}}})
+  if(path.includes('/git/ref/heads/notes-')) {
+    const tip=stageRefs.get(path.split('/').at(-1))
+    return tip ? r.fulfill({json:{object:{sha:tip}}}) : r.fulfill({status:404})
+  }
+  if(path.endsWith('/git/refs')&&req.method()==='POST') {
+    const {ref,sha}=req.postDataJSON(),branch=ref.slice('refs/heads/'.length)
+    assert.match(branch,/^notes-[\w-]+$/);assert.ok(commits.has(sha))
+    stageRefs.set(branch,sha)
+    return r.fulfill({json:{ref,object:{sha}}})
+  }
+  if(path.includes('/git/refs/heads/notes-')&&req.method()==='DELETE') {
+    stageRefs.delete(path.split('/').at(-1));return r.fulfill({status:204})
+  }
   const contents='/repos/reader-fixture/notes/contents/'
   if(path.startsWith(contents)) {
     const file=path.slice(contents.length)
@@ -80,16 +108,18 @@ const serve=async r=>{
       return r.fulfill({status:409,contentType:'application/json',body:'{"message":"Conflict"}'})
     }
     const {content,sha,branch}=req.postDataJSON()
-    assert.equal(branch,'main')
-    assert.equal(sha,currentFiles().get(file))
+    assert.ok(branch==='main'||stageRefs.has(branch))
+    const parent=branch==='main'?commit:stageRefs.get(branch)
+    const files=new Map(trees.get(commits.get(parent).tree))
+    assert.equal(sha,files.get(file))
     const bytes=Buffer.from(content,'base64'), blob=blobSha(bytes)
-    blobs.set(blob,bytes)
-    const files=new Map(currentFiles());files.set(file,blob)
+    blobs.set(blob,bytes);files.set(file,blob)
     const tree=hash(JSON.stringify([...files]));trees.set(tree,files)
-    const next=hash(`${commit}:${tree}:${uploads++}`)
-    commits.set(next,{tree,parents:[commit]});commit=next
-    pagesDocs.set(file,bytes.toString())
-    return r.fulfill({json:{commit:{sha:commit},content:{sha:blob}}})
+    const next=hash(`${parent}:${tree}:${uploads++}`)
+    commits.set(next,{tree,parents:[parent]})
+    if(branch==='main') {commit=next;pagesDocs.set(file,bytes.toString())}
+    else stageRefs.set(branch,next)
+    return r.fulfill({json:{commit:{sha:next},content:{sha:blob}}})
   }
   const gitCommit='/repos/reader-fixture/notes/git/commits/'
   if(path.startsWith(gitCommit)&&req.method()==='GET') {
@@ -139,8 +169,10 @@ const serve=async r=>{
   }
   if(path.endsWith('/git/refs/heads/main')&&req.method()==='PATCH') {
     const data=req.postDataJSON()
-    assert.equal(data.force,false,'Move must never force-push')
-    assert.deepEqual(commits.get(data.sha)?.parents,[commit],'Move must advance HEAD once')
+    assert.equal(data.force,false,'Ref update must never force-push')
+    let ancestor=data.sha
+    while(ancestor&&ancestor!==commit)ancestor=commits.get(ancestor)?.parents[0]
+    assert.equal(ancestor,commit,'Ref update must fast-forward from current HEAD')
     commit=data.sha;refWrites.push(data)
     return r.fulfill({json:{object:{sha:commit}}})
   }
@@ -148,7 +180,10 @@ const serve=async r=>{
     const match=/\/compare\/([a-f0-9]{40})\.\.\.([a-f0-9]{40})$/.exec(path)
     let tip=match?.[2]
     while(tip&&tip!==match[1])tip=commits.get(tip)?.parents[0]
-    return r.fulfill({json:{status:tip?'ahead':'diverged'}})
+    const before=trees.get(commits.get(match?.[1])?.tree),after=trees.get(commits.get(match?.[2])?.tree)
+    const files=before&&after ? [...after].filter(([file,sha])=>before.get(file)!==sha)
+      .map(([filename,sha])=>({filename,sha,status:before.has(filename)?'modified':'added'})) : []
+    return r.fulfill({json:{status:tip?'ahead':'diverged',files}})
   }
   return r.fulfill({status:404})
 }
@@ -394,7 +429,8 @@ try {
     assert.deepEqual(await modal.locator('.import-option').allTextContents(),[
       'Markdown · .md保留文档正文和元信息。',
       '纯文本 · .txt按 UTF-8 读取，保存为 Markdown 草稿。',
-      'Word · .docx转换文字和基础排版；图片需重新添加。'
+      'Word · .docx转换文字和基础排版；图片需重新添加。',
+      '语雀 · .lake转换正文并下载语雀图片；图片失败则不创建草稿。'
     ])
     const placement=await modal.evaluate(dialog=>({rect:dialog.getBoundingClientRect().toJSON(),blur:getComputedStyle(dialog,'::backdrop').backdropFilter}))
     assert.ok(placement.rect.width<width&&placement.rect.height<850)
@@ -410,7 +446,8 @@ try {
     {index:0,extension:'md',name:'导入 Markdown.md',contents:Buffer.from('---\ntitle: 导入的笔记\ndeleted: true\ndeletedAt: 2020-01-01T00:00:00.000Z\n---\n# 正文一级标题\nMD 正文'),body:'MD 正文',title:'导入的笔记'},
     {index:0,extension:'md',name:'正文标题.md',contents:Buffer.from('# 普通一级标题\n\n正文'),body:'# 普通一级标题',title:'普通一级标题'},
     {index:1,extension:'txt',name:'纯文本.txt',contents:Buffer.from('TXT 正文'),body:'TXT 正文',title:'纯文本'},
-    {index:2,extension:'docx',name:'Word 文档.docx',contents:Buffer.from(docx),body:'Word 导入成功',title:'Word 文档'}
+    {index:2,extension:'docx',name:'Word 文档.docx',contents:Buffer.from(docx),body:'Word 导入成功',title:'Word 文档'},
+    {index:3,extension:'lake',name:'一级标题.lake',contents:Buffer.from('<!doctype lake><h1>Lake一级标题</h1><p>正文</p>'),body:'# Lake一级标题',title:'Lake一级标题'}
   ]
   for(const item of imports) {
     await go('#/docs');await page.locator('#import-toggle').click()
@@ -1673,7 +1710,69 @@ try {
   assert.deepEqual(await page.locator('.toc .toc-label').allTextContents(),['安装指定版本的openclaw','安装步骤'])
   assert.match([...pagesDocs.values()].at(-1),/^title: 安装指定版本的openclaw$/m)
 
+  await go('#/drafts');await page.locator('.manage').waitFor()
+  const beforeLakeDrafts=await page.locator('.manage .panel').count(),beforeLakeUploads=uploads
+  const openLake=async()=>{
+    await go('#/docs');await page.locator('#import-toggle').click()
+    await page.locator('.import-option').nth(3).click()
+    assert.equal(await page.locator('.import-dialog input[type=file]').getAttribute('accept'),'.lake')
+  }
+  lakeImageStatus=503
+  await openLake()
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'失败.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeDocument)})
+  await page.locator('.import-dialog [role="alert"]').getByText(/HTTP 503/).waitFor()
+  assert.equal(new URL(page.url()).hash,'#/docs','Failed Lake download must keep the dialog open')
+  await page.getByRole('button',{name:'关闭导入'}).click()
+  await go('#/drafts');await page.locator('.manage').waitFor()
+  assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'Failed Lake import must not save a partial draft')
+  assert.equal(uploads,beforeLakeUploads)
+  lakeImageStatus=200
+
+  await openLake()
+  await page.evaluate(url=>{
+    const original=window.fetch
+    window.fetch=(input,init)=>input===url ? new Promise((_resolve,reject)=>{
+      window.lakeRequestStarted=true
+      init.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')))
+    }) : original(input,init)
+    window.restoreLakeFetch=()=>{window.fetch=original}
+  },lakeImageURL)
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'取消.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeDocument)})
+  await page.waitForFunction(()=>window.lakeRequestStarted===true)
+  await page.getByRole('button',{name:'关闭导入'}).click()
+  await page.evaluate(()=>window.restoreLakeFetch())
+  await go('#/drafts');await page.locator('.manage').waitFor()
+  assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'Cancelled Lake download must not create a draft')
+
+  await openLake()
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'湖泊测试正文.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeDocument)})
+  await page.locator('.editor .preview .prose img').waitFor()
+  const lakeBody=await page.locator('.work textarea').inputValue()
+  assert.match(lakeBody,/^测试图片\s+!\[图片\]\(\.\.\/assets\/\d{4}\/[\w-]+\/img-[\w-]+\.png\)$/)
+  assert.equal(await page.locator('.title').inputValue(),'湖泊测试笔记')
+  assert.doesNotMatch(lakeBody,/cdn\.nlark\.com|<card|data:/)
+  assert.equal(uploads,beforeLakeUploads,'Importing Lake must not publish automatically')
+  await page.waitForFunction(()=>document.querySelector('.preview .prose img')?.naturalWidth===1)
+  await page.reload();await page.locator('.editor .preview .prose img').waitFor()
+  await page.waitForFunction(()=>document.querySelector('.preview .prose img')?.naturalWidth===1)
+  assert.equal(await page.locator('.title').inputValue(),'湖泊测试笔记')
+  assert.equal(await page.locator('.work textarea').inputValue(),lakeBody)
+  await page.locator('.editor-head .primary').click()
+  await page.locator('.editor .danger').getByText('请先选择分类',{exact:true}).waitFor()
+  assert.equal(uploads,beforeLakeUploads,'An uncategorized Lake draft must not publish')
+  await page.locator('.editor .category-field select[aria-label="分类"]').selectOption({label:'H1验收'})
+  await page.locator('.editor-head .primary').click()
+  await page.locator('.reading .prose img').waitFor()
+  await page.waitForFunction(()=>document.querySelector('.reading .prose img')?.naturalWidth===1)
+  assert.equal(await page.locator('.reading > h1').innerText(),'湖泊测试笔记')
+  const lakeAsset=/!\[图片\]\(\.\.\/(assets\/\d{4}\/[\w-]+\/img-[\w-]+\.png)\)/.exec(lakeBody)?.[1]
+  assert.ok(lakeAsset)
+  assert.deepEqual(blobs.get(currentFiles().get(lakeAsset)),lakeImage,'Published asset must contain downloaded image bytes')
+  assert.match(blobs.get(currentFiles().get('docs/'+lakeAsset.split('/')[2]+'.md')).toString(),/title: 湖泊测试笔记/)
+  assert.equal(stageRefs.size,0,'Publishing should remove the temporary upload branch')
+  assert.ok(lakeFetches>=2,'Both failed and successful Lake imports should reach the CDN fixture')
+
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports including Lake images and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
 finally {await browser.close()}

@@ -147,7 +147,8 @@ export function documents(params:URLSearchParams):Page {
     for(const [format,name,hint] of [
       ['md','Markdown · .md','保留文档正文和元信息。'],
       ['txt','纯文本 · .txt','按 UTF-8 读取，保存为 Markdown 草稿。'],
-      ['docx','Word · .docx','转换文字和基础排版；图片需重新添加。']
+      ['docx','Word · .docx','转换文字和基础排版；图片需重新添加。'],
+      ['lake','语雀 · .lake','转换正文并下载语雀图片；图片失败则不创建草稿。']
     ]) {
       const option=button('',()=>{picker.accept=`.${format}`;picker.click()},'import-option')
       option.append(icon(FileText,22),el('span','',el('strong','',name),el('small','muted',hint)))
