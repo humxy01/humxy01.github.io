@@ -5,8 +5,8 @@ import { button,el,failure,icon,input,link,message,missing,toast,tool,type Page 
 import { abandonJob,fromEntry,makeDraft,start } from '../services/drafts'
 import { api } from '../services/auth'
 import { prepare } from '../services/images'
-import { about,articles,categories,imageResolver,submit } from '../services/repository'
-import { categoryKey } from '../shared/categories'
+import { about,articles,categories,imageResolver,pendingCategories,submit } from '../services/repository'
+import { categoryKey, normalizeCategory } from '../shared/categories'
 import { dropDraft,saveDraft,getDraft } from '../services/storage'
 import { renderMarkdown } from '../services/markdown'
 import { collectTags,formatTagInput,parseTagInput,recommendTags } from '../services/tag-suggestions'
@@ -44,7 +44,7 @@ function workbench(d:Draft):Page {
   const status=el('small','muted','已保存到本地'), alert=el('div','danger')
   const fields=el('fieldset','fields'), title=input('给这篇笔记起个名字',m.title)
   const category=el('select');category.setAttribute('aria-label','分类')
-  category.add(new Option('未分类',''))
+  category.add(new Option('请选择分类（发布前必选）',''))
   const knownCategories=categories()
   for(const name of knownCategories) category.add(new Option(name,name))
   const current=knownCategories.find(name=>categoryKey(name)===categoryKey(m.category))||m.category
@@ -200,6 +200,13 @@ function workbench(d:Draft):Page {
   async function send() {
     if(busy||processing) return toast('请等当前操作完成。')
     if(slug.value!==m.slug) throw new Error('标识只允许小写字母、数字、短横线和下划线，不能占用关于页。')
+    if(!isAbout&&!d.baseSha&&!d.pin) {
+      let selected:string
+      try { selected=normalizeCategory(category.value) } catch { alert.textContent='请先选择分类';category.focus();return }
+      if(pendingCategories().some(job=>job.action==='delete' && categoryKey(job.name)===categoryKey(selected))) {
+        alert.textContent='该分类正在删除，请选择其他分类';category.focus();return
+      }
+    }
     busy=true;lock(); alert.textContent=''
     try {
       await flush(); status.textContent='正在提交…'

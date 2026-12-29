@@ -1,6 +1,7 @@
 import type { Repo } from '../types'
 import { archivePath, documentPath, movePaths } from '../shared/paths'
 import { categoryKey, normalizeCategory, parseCategoryManifest } from '../shared/categories'
+import { parse } from '../shared/documents'
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
 const staging = new RegExp(`^notes-${uuid}$`)
@@ -31,6 +32,13 @@ export class GitHubError extends Error {
       ? '请检查令牌的仓库范围和 Contents 写权限、组织审批及分支规则；若 GitHub 提示限流，请稍后重试。'
       : ''
     super([`GitHub ${action}失败 (${status})`, detail, advice].filter(Boolean).join(' · '))
+  }
+}
+
+export class CategoryInUseError extends Error {
+  constructor() {
+    super('该分类下还有文档，无法删除该分类')
+    this.name = 'CategoryInUseError'
   }
 }
 
@@ -132,8 +140,9 @@ export class GitHub {
     if (file && file.encoding !== 'base64') throw new Error('无法读取分类清单')
     const text = file ? new TextDecoder('utf-8', { fatal: true }).decode(
       Uint8Array.from(atob(file.content), c => c.charCodeAt(0))) : ''
-    const names = file ? parseCategoryManifest(JSON.parse(text)) : []
-    return { names, sha: file?.sha, head }
+    const data = file ? JSON.parse(text) : { categories: [] }
+    const names = parseCategoryManifest(data)
+    return { names, rawNames: data.categories as string[], sha: file?.sha, head }
   }
 
   async addCategory(value: string): Promise<{ name: string; commit: string }> {
@@ -158,6 +167,83 @@ export class GitHub {
     const existing = latest?.names.find(item => categoryKey(item) === categoryKey(name))
     if (existing) return { name: existing, commit: latest!.head }
     throw error
+  }
+
+  async #emptyCategoryTree(head: string, name: string, aboutPath: string) {
+    const base = await this.#request<{ tree: { sha: string } }>(`/git/commits/${head}`)
+    const tree = sha(base.tree.sha)
+    const listing = await this.#request<{
+      truncated: boolean; tree: { path: string; mode: string; type: string; sha: string }[]
+    }>(`/git/trees/${tree}?recursive=1`)
+    if (listing.truncated !== false || !Array.isArray(listing.tree)) {
+      throw new Error('无法确认分类下没有文档：Git 树不完整')
+    }
+    const key = categoryKey(name)
+    for (const entry of listing.tree) {
+      if (typeof entry.path !== 'string') throw new Error('无法确认分类下没有文档：Git 树无效')
+      if (!entry.path.startsWith('docs/') || !/\.md$/i.test(entry.path) || entry.path === aboutPath) continue
+      if (entry.type === 'tree') continue
+      if (entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) {
+        throw new Error(`无法确认分类下没有文档：${entry.path} 不是普通文件`)
+      }
+      const blob = await this.#request<{ sha: string; encoding: string; content: string; size: number }>(
+        `/git/blobs/${sha(entry.sha)}`,
+      )
+      if (sha(blob.sha) !== entry.sha || blob.encoding !== 'base64' || typeof blob.content !== 'string' ||
+          !Number.isSafeInteger(blob.size) || blob.size < 0) {
+        throw new Error(`无法确认分类下没有文档：${entry.path} 内容不完整`)
+      }
+      const bytes = Uint8Array.from(atob(blob.content), char => char.charCodeAt(0))
+      if (bytes.length !== blob.size) throw new Error(`无法确认分类下没有文档：${entry.path} 内容不完整`)
+      const { meta } = parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+      if (meta.deleted || !meta.category) continue
+      if (categoryKey(normalizeCategory(meta.category)) === key) throw new CategoryInUseError()
+    }
+    return tree
+  }
+
+  async removeCategory(
+    value: string, aboutPath: string, onCommit: (commit: string) => Promise<void>, expectedCommit?: string,
+  ): Promise<{ name: string; commit: string }> {
+    const name = normalizeCategory(value)
+    if (!documentPath.test(aboutPath)) throw new Error('无效的关于页面路径')
+    let expected = expectedCommit === undefined ? undefined : sha(expectedCommit)
+    let matchedName: string | undefined
+    let lastError: unknown
+
+    for (let retry = 0; ; retry++) {
+      const { names, rawNames, head } = await this.readCategories()
+      // Check the complete Git tree at this exact HEAD, not the deployed index or a moving branch ref.
+      const baseTree = await this.#emptyCategoryTree(head, name, aboutPath)
+      const key = categoryKey(name)
+      const existing = names.find(item => categoryKey(item) === key)
+      if (!existing) {
+        return { name: matchedName ?? name, commit: expected && await this.isIncluded(expected, head) ? expected : head }
+      }
+      // A category re-added after an included deletion is a new write, not a permanent conflict.
+      // Only retry it after the complete, current-HEAD document check above has passed.
+      if (retry === 3) throw lastError
+      matchedName = existing
+
+      const tree = await this.#request<{ sha: string }>('/git/trees', 'POST', {
+        base_tree: baseTree,
+        tree: [{ path: 'categories.json', mode: '100644', type: 'blob',
+          content: JSON.stringify({ categories: rawNames.filter(item => categoryKey(normalizeCategory(item)) !== key) }) + '\n' }],
+      })
+      const commit = await this.#request<{ sha: string }>('/git/commits', 'POST', {
+        message: `Remove category ${existing}`, tree: sha(tree.sha), parents: [head],
+      })
+      expected = sha(commit.sha)
+      await onCommit(expected) // Save the recovery handle before making the deletion visible.
+      try {
+        await this.#request(`/git/refs/heads/${this.#branch}`, 'PATCH', { sha: expected, force: false })
+        return { name: existing, commit: expected }
+      } catch (error) {
+        if (error instanceof GitHubError && ![409, 422].includes(error.status)) throw error
+        // A competing commit or a lost response: recheck the next fixed HEAD before retrying.
+        lastError = error
+      }
+    }
   }
 
   async imageSha(path: string, commit: string) {

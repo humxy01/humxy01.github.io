@@ -1,4 +1,6 @@
+import siteConfig from '../../site.config.json'
 import type { Attachment, Delta, Draft, Job } from '../types'
+import { normalizeCategory } from '../shared/categories'
 import { serialize, makeEntry, imagePaths, parse, patchPinnedMarkdown } from '../shared/documents'
 import { GitHub, GitHubError } from './github'
 
@@ -24,12 +26,15 @@ function conflict(): never {
   throw new Error('文档冲突：远端已修改，请保留草稿并核对最新版本')
 }
 
-export async function publish(draft: Draft, api: GitHub | null, save: (draft: Draft) => Promise<void>, sourceMarkdown?: string): Promise<Delta> {
+export async function publish(draft: Draft, api: GitHub | null, save: (draft: Draft) => Promise<void>, sourceMarkdown?: string, aboutPath = siteConfig.aboutPath): Promise<Delta> {
   await save(draft)
   if (!api) throw new Error('草稿已保存，请先配置 GitHub Token')
   const { path, meta, body, baseSha } = draft
   if (!/^[a-z0-9_-]+$/.test(meta.slug) || path !== `docs/${meta.slug}.md`) throw new Error('无效的文档路径')
   if (!meta.title.trim()) throw new Error('请填写标题')
+  if (!baseSha && sourceMarkdown===undefined && path!==aboutPath) {
+    try { normalizeCategory(meta.category) } catch { throw new Error('请先选择分类') }
+  }
   let markdown = sourceMarkdown ?? serialize(meta, body)
   if (sourceMarkdown !== undefined) {
     const patched = parse(sourceMarkdown)

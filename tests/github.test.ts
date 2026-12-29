@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { GitHub } from '../site/services/github'
+import { CategoryInUseError, GitHub } from '../site/services/github'
 
 const repo = { username: 'writer', repo: 'my.notes', branch: 'feature/notes' }
 const root = 'https://api.github.com/repos/writer/my.notes'
@@ -18,6 +18,117 @@ function mockFetch() {
   const request = vi.fn<typeof fetch>()
   vi.stubGlobal('fetch', request)
   return request
+}
+
+// A small Git database: Contents reads, recursive trees, blobs, commits, and non-forced ref writes.
+// In particular, changing HEAD during PATCH makes the attempted update non-fast-forward.
+function categoryRepo(categories: string[] | null, documents: Record<string, string> = {}) {
+  const apiPath = '/repos/writer/my.notes'
+  const blobs = new Map<string, Buffer>()
+  const trees = new Map<string, Map<string, string>>()
+  const commits = new Map<string, { tree: string; parent?: string }>()
+  let sequence = 256
+  const nextSha = () => (sequence++).toString(16).padStart(40, '0')
+  const blob = (text: string) => {
+    const id = nextSha()
+    blobs.set(id, Buffer.from(text))
+    return id
+  }
+  const files = new Map(Object.entries(documents).map(([path, text]) => [path, blob(text)]))
+  if (categories) files.set('categories.json', blob(JSON.stringify({ categories }) + '\n'))
+  const initialTree = nextSha()
+  trees.set(initialTree, files)
+  let head = a
+  commits.set(head, { tree: initialTree })
+  const state: {
+    request: ReturnType<typeof mockFetch>; onPatch?: (sha: string) => Response | 'lost' | 'lost-descendant' | undefined
+    onBlob?: (sha: string) => Response | undefined
+    truncated: boolean; head: () => string; writeFixture: (path: string, text: string) => void
+  } = {
+    request: mockFetch(), truncated: false, head: () => head,
+    writeFixture(path, text) {
+      const updated = new Map(trees.get(commits.get(head)!.tree)!)
+      updated.set(path, blob(text))
+      const tree = nextSha()
+      trees.set(tree, updated)
+      const commit = nextSha()
+      commits.set(commit, { tree, parent: head })
+      head = commit
+    },
+  }
+  state.request.mockImplementation(async (url, options) => {
+    const { pathname, searchParams } = new URL(String(url))
+    const method = options?.method || 'GET'
+    const suffix = pathname.slice(apiPath.length)
+    const input = () => JSON.parse(String(options?.body))
+    if (suffix === `/git/ref/heads/${repo.branch}` && method === 'GET') {
+      return Response.json({ object: { sha: head } })
+    }
+    if (suffix === '/contents/categories.json' && method === 'GET') {
+      const at = searchParams.get('ref')!
+      const id = trees.get(commits.get(at)?.tree || '')?.get('categories.json')
+      return id ? file(id, blobs.get(id)!.toString()) : missing()
+    }
+    const commitRef = /^\/git\/commits\/([a-f0-9]{40})$/.exec(suffix)
+    if (commitRef && method === 'GET') {
+      const item = commits.get(commitRef[1])
+      return item ? Response.json({ tree: { sha: item.tree } }) : missing()
+    }
+    const treeRef = /^\/git\/trees\/([a-f0-9]{40})$/.exec(suffix)
+    if (treeRef && method === 'GET') {
+      const entries = trees.get(treeRef[1])
+      return entries ? Response.json({ truncated: state.truncated, tree: [...entries].map(([path, sha]) => ({
+        path, mode: '100644', type: 'blob', sha,
+      })) }) : missing()
+    }
+    const blobRef = /^\/git\/blobs\/([a-f0-9]{40})$/.exec(suffix)
+    if (blobRef && method === 'GET') {
+      const reply = state.onBlob?.(blobRef[1])
+      if (reply) return reply
+      const content = blobs.get(blobRef[1])
+      return content ? Response.json({ sha: blobRef[1], encoding: 'base64', size: content.length,
+        content: content.toString('base64') }) : missing()
+    }
+    const comparison = /^\/compare\/([a-f0-9]{40})\.\.\.([a-f0-9]{40})$/.exec(suffix)
+    if (comparison && method === 'GET') {
+      let current: string | undefined = comparison[2]
+      while (current && current !== comparison[1]) current = commits.get(current)?.parent
+      return Response.json({ status: current ? 'ahead' : 'diverged' })
+    }
+    if (suffix === '/git/trees' && method === 'POST') {
+      const data = input()
+      const source = trees.get(data.base_tree)
+      if (!source || data.tree.length !== 1 || data.tree[0].path !== 'categories.json' ||
+          data.tree[0].mode !== '100644' || data.tree[0].type !== 'blob') throw new Error('Unexpected tree write')
+      const updated = new Map(source)
+      updated.set('categories.json', blob(data.tree[0].content))
+      const tree = nextSha()
+      trees.set(tree, updated)
+      return Response.json({ sha: tree })
+    }
+    if (suffix === '/git/commits' && method === 'POST') {
+      const data = input()
+      if (!trees.has(data.tree) || data.parents.length !== 1 || !commits.has(data.parents[0])) {
+        throw new Error('Unexpected commit write')
+      }
+      const commit = nextSha()
+      commits.set(commit, { tree: data.tree, parent: data.parents[0] })
+      return Response.json({ sha: commit })
+    }
+    if (suffix === `/git/refs/heads/${repo.branch}` && method === 'PATCH') {
+      const data = input()
+      if (data.force !== false) throw new Error('Forced ref write')
+      const reply = state.onPatch?.(data.sha)
+      if (reply instanceof Response) return reply
+      if (commits.get(data.sha)?.parent !== head) return Response.json({ message: 'Not a fast forward' }, { status: 422 })
+      head = data.sha
+      if (reply === 'lost-descendant') state.writeFixture('README.md', 'New descendant')
+      if (reply === 'lost' || reply === 'lost-descendant') throw new Error('connection lost after PATCH')
+      return Response.json({ object: { sha: head } })
+    }
+    throw new Error(`Unexpected GitHub API request: ${method} ${suffix}`)
+  })
+  return state
 }
 afterEach(() => vi.unstubAllGlobals())
 
@@ -352,4 +463,190 @@ it('recovers a lost category PUT response by reading the latest manifest without
     .mockResolvedValueOnce(file(d, '{"categories":["新增"]}'))
   expect(await client().addCategory('新增')).toEqual({ name: '新增', commit: c })
   expect(request.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+})
+
+const markdown = (category: string, deleted = false) =>
+  `---\ncategory: ${JSON.stringify(category)}\ndeleted: ${deleted}\n---\n正文`
+const writes = (request: ReturnType<typeof mockFetch>, method: string) =>
+  request.mock.calls.filter(([, options]) => options?.method === method)
+
+it('blocks deletion for a live non-indexed Markdown document anywhere under docs/, with normalized category matching', async () => {
+  const fixture = categoryRepo(['Café'], { 'docs/hidden/Unindexed.MD': markdown('  CAFÉ  ') })
+  const checkpoint = vi.fn(async () => {})
+  const failure = client().removeCategory('  café  ', 'docs/about.md', checkpoint)
+  await expect(failure).rejects.toBeInstanceOf(CategoryInUseError)
+  await expect(failure).rejects.toThrow('该分类下还有文档，无法删除该分类')
+  expect(fixture.request.mock.calls.some(([url]) => String(url).startsWith(`${root}/git/blobs/`))).toBe(true)
+  expect(writes(fixture.request, 'POST')).toHaveLength(0)
+  expect(checkpoint).not.toHaveBeenCalled()
+})
+
+it('deletes only the matching manifest category after scanning fixed-HEAD docs, leaving document blobs untouched', async () => {
+  const fixture = categoryRepo(['Other', '  Café  ', '  Other  ', 'CAFÉ'], {
+    'docs/about.md': markdown('café'),
+    'docs/soft_deleted.md': markdown('CAFÉ', true),
+    'trash/archived.md': markdown('Café'),
+    'docs/uncategorized.md': 'A note without frontmatter',
+    'docs/other.md': markdown('Other'),
+  })
+  const checkpoint = vi.fn(async (commit: string) => {
+    expect(fixture.request.mock.calls.at(-1)?.[0]).toBe(`${root}/git/commits`)
+    expect(writes(fixture.request, 'PATCH')).toHaveLength(0)
+    expect(commit).toMatch(/^[a-f0-9]{40}$/)
+  })
+  const result = await client().removeCategory('  café ', 'docs/about.md', checkpoint)
+  expect(result).toEqual({ name: 'Café', commit: fixture.head() })
+  expect(checkpoint).toHaveBeenCalledExactlyOnceWith(result.commit)
+  const treeWrite = JSON.parse(String(writes(fixture.request, 'POST')[0][1]?.body))
+  expect(treeWrite.tree).toEqual([{ path: 'categories.json', mode: '100644', type: 'blob',
+    content: '{"categories":["Other","  Other  "]}\n' }])
+  const commitWrite = JSON.parse(String(writes(fixture.request, 'POST')[1][1]?.body))
+  expect(commitWrite.parents).toEqual([a])
+  expect(JSON.parse(String(writes(fixture.request, 'PATCH')[0][1]?.body))).toEqual({ sha: result.commit, force: false })
+  expect(fixture.request.mock.calls.filter(([url]) => String(url).includes('/git/blobs/'))).toHaveLength(3)
+  expect(fixture.request.mock.calls.filter(([url]) => String(url).includes('/contents/docs/'))).toHaveLength(0)
+})
+
+it('treats a missing category or missing manifest as an idempotent no-op only after checking live documents', async () => {
+  const fixture = categoryRepo(null, { 'docs/other.md': markdown('Other') })
+  expect(await client().removeCategory('Unused', 'docs/about.md', async () => {}))
+    .toEqual({ name: 'Unused', commit: a })
+  expect(writes(fixture.request, 'POST')).toHaveLength(0)
+  fixture.writeFixture('docs/new.md', markdown('Unused'))
+  await expect(client().removeCategory('Unused', 'docs/about.md', async () => {}))
+    .rejects.toBeInstanceOf(CategoryInUseError)
+  expect(writes(fixture.request, 'POST')).toHaveLength(0)
+})
+
+it.each([
+  ['a truncated tree', { truncated: true }],
+  ['malformed Markdown', { document: '---\ncategory: Topic\ninvalid: [' }],
+  ['invalid category metadata', { document: '---\ncategory: [Topic]\n---\n' }],
+])('fails closed for %s without changing the manifest', async (_reason, setup) => {
+  const fixture = categoryRepo(['Topic'], { 'docs/odd-name.md': 'document' in setup ? setup.document : markdown('Other') })
+  fixture.truncated = 'truncated' in setup && setup.truncated
+  await expect(client().removeCategory('Topic', 'docs/about.md', async () => {})).rejects.toThrow()
+  expect(writes(fixture.request, 'POST')).toHaveLength(0)
+  expect(fixture.head()).toBe(a)
+})
+
+it.each(['blob fetch fails', 'blob is incomplete'])('fails closed when a Markdown %s', async failure => {
+  const fixture = categoryRepo(['Topic'], { 'docs/unindexed.md': markdown('Other') })
+  fixture.onBlob = id => failure === 'blob fetch fails'
+    ? Response.json({ message: 'Unavailable' }, { status: 503 })
+    : Response.json({ sha: id, encoding: 'base64', content: Buffer.from(markdown('Other')).toString('base64'), size: 9999 })
+  await expect(client().removeCategory('Topic', 'docs/about.md', async () => {})).rejects.toThrow()
+  expect(writes(fixture.request, 'POST')).toHaveLength(0)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(0)
+})
+
+it('rejects invalid names, about paths and saved commits before any API call', async () => {
+  const request = mockFetch()
+  const checkpoint = vi.fn(async () => {})
+  const api = client()
+  await expect(api.removeCategory('bad/name', 'docs/about.md', checkpoint)).rejects.toThrow()
+  await expect(api.removeCategory('Topic', 'docs/../about.md', checkpoint)).rejects.toThrow()
+  await expect(api.removeCategory('Topic', 'docs/about.md', checkpoint, 'bad')).rejects.toThrow()
+  expect(request).not.toHaveBeenCalled()
+})
+
+it('does not publish the deletion when a new category document advances HEAD during PATCH', async () => {
+  const fixture = categoryRepo(['Topic'])
+  fixture.onPatch = () => {
+    fixture.onPatch = undefined
+    fixture.writeFixture('docs/new.md', markdown('Topic'))
+    return undefined
+  }
+  const checkpoint = vi.fn(async () => {})
+  await expect(client().removeCategory('Topic', 'docs/about.md', checkpoint))
+    .rejects.toBeInstanceOf(CategoryInUseError)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+  expect(writes(fixture.request, 'POST')).toHaveLength(2)
+  expect(checkpoint).toHaveBeenCalledOnce()
+})
+
+it('rechecks a competing unrelated HEAD update and retries on the new parent', async () => {
+  const fixture = categoryRepo(['Topic'])
+  fixture.onPatch = () => {
+    fixture.onPatch = undefined
+    fixture.writeFixture('README.md', 'Concurrent, unrelated change')
+    return undefined
+  }
+  const checkpoint = vi.fn(async () => {})
+  const result = await client().removeCategory('Topic', 'docs/about.md', checkpoint)
+  expect(result.commit).toBe(fixture.head())
+  expect(checkpoint).toHaveBeenCalledTimes(2)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(2)
+  const commits = writes(fixture.request, 'POST').filter(([url]) => url === `${root}/git/commits`)
+    .map(([, options]) => JSON.parse(String(options?.body)))
+  expect(commits[0].parents).toEqual([a])
+  expect(commits[1].parents).not.toEqual([a])
+})
+
+it('recovers a lost PATCH response by verifying inclusion, without writing twice', async () => {
+  const fixture = categoryRepo(['Topic'])
+  fixture.onPatch = () => { fixture.onPatch = undefined; return 'lost' }
+  const checkpoint = vi.fn(async () => {})
+  const result = await client().removeCategory('Topic', 'docs/about.md', checkpoint)
+  expect(result).toEqual({ name: 'Topic', commit: fixture.head() })
+  expect(checkpoint).toHaveBeenCalledExactlyOnceWith(result.commit)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+  expect(writes(fixture.request, 'POST')).toHaveLength(2)
+  expect(await client().removeCategory('Topic', 'docs/about.md', async () => {
+    throw new Error('should not checkpoint again')
+  }, result.commit)).toEqual(result)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+})
+
+it('recognizes the saved deletion in a later descendant HEAD after a lost PATCH response', async () => {
+  const fixture = categoryRepo(['Topic'])
+  fixture.onPatch = () => { fixture.onPatch = undefined; return 'lost-descendant' }
+  const saved = vi.fn(async () => {})
+  const result = await client().removeCategory('Topic', 'docs/about.md', saved)
+  expect(result.commit).not.toBe(fixture.head())
+  expect(saved).toHaveBeenCalledExactlyOnceWith(result.commit)
+  expect(fixture.request.mock.calls.map(([url]) => url)).toContain(`${root}/compare/${result.commit}...${fixture.head()}?per_page=1`)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+})
+
+it('rechecks a recreated empty category and lets a saved deletion retry safely', async () => {
+  const fixture = categoryRepo(['Topic'])
+  const first = await client().removeCategory('Topic', 'docs/about.md', async () => {})
+  fixture.writeFixture('categories.json', '{"categories":["Topic"]}\n')
+  const checkpoint = vi.fn(async () => {})
+  const second = await client().removeCategory('Topic', 'docs/about.md', checkpoint, first.commit)
+  expect(second.commit).toBe(fixture.head())
+  expect(second.commit).not.toBe(first.commit)
+  expect(checkpoint).toHaveBeenCalledExactlyOnceWith(second.commit)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(2)
+})
+
+it('never retries a saved deletion when a recreated category has acquired a live document', async () => {
+  const fixture = categoryRepo(['Topic'])
+  const first = await client().removeCategory('Topic', 'docs/about.md', async () => {})
+  fixture.writeFixture('categories.json', '{"categories":["Topic"]}\n')
+  fixture.writeFixture('docs/new.md', markdown('Topic'))
+  await expect(client().removeCategory('Topic', 'docs/about.md', async () => {}, first.commit))
+    .rejects.toBeInstanceOf(CategoryInUseError)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+})
+
+it('stops before PATCH when saving the category commit fails', async () => {
+  const fixture = categoryRepo(['Topic'])
+  await expect(client().removeCategory('Topic', 'docs/about.md', async () => {
+    throw new Error('checkpoint failed')
+  })).rejects.toThrow('checkpoint failed')
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(0)
+  expect(fixture.head()).toBe(a)
+})
+
+it.each([409, 422])('bounds retries when GitHub keeps refusing the ref with %i', async status => {
+  const fixture = categoryRepo(['Topic'])
+  fixture.onPatch = () => Response.json({ message: 'Conflict' }, { status })
+  const checkpoint = vi.fn(async () => {})
+  await expect(client().removeCategory('Topic', 'docs/about.md', checkpoint))
+    .rejects.toMatchObject({ status })
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(3)
+  expect(checkpoint).toHaveBeenCalledTimes(3)
+  expect(fixture.head()).toBe(a)
 })

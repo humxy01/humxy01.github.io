@@ -1,9 +1,10 @@
 import type { Snapshot, Entry, Draft, Delta, Attachment, CategoryJob } from '../types'
-import { categoryKey, categoryNames } from '../shared/categories'
+import { categoryKey, categoryNames, normalizeCategory } from '../shared/categories'
 import { makeEntry,patchPinnedMarkdown } from '../shared/documents'
 import { documentPath } from '../shared/paths'
 import { authorEntry,config,github,ready,url } from '../config'
 import { api } from './auth'
+import { CategoryInUseError } from './github'
 import * as store from './storage'
 import { makeDraft } from './drafts'
 import { publish } from './publisher'
@@ -52,17 +53,48 @@ let categoryQueue:CategoryJob[] = []
 export let offline = false
 export const articles = (deleted=false) => [...list.values()].filter(e=>e.path!==config.aboutPath && Boolean(e.deleted)===deleted)
   .sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || Date.parse(b.updated)-Date.parse(a.updated) || a.path.localeCompare(b.path))
-export const categories = () => categoryNames(snapshot.categories ?? [],articles().map(e=>e.category),categoryQueue.map(job=>job.name))
-export const pendingCategories = () => [...categoryQueue]
+export const categories = () => {
+  const entries=articles().map(e=>e.category)
+  if(!authorEntry) return categoryNames(snapshot.categories??[],entries)
+  const deleted=new Set(categoryQueue.filter(job=>job.action==='delete').map(job=>categoryKey(job.name)))
+  const used=new Set(entries.map(categoryKey))
+  return categoryNames(snapshot.categories??[],entries,categoryQueue.filter(job=>job.action!=='delete').map(job=>job.name))
+    .filter(name=>!deleted.has(categoryKey(name))||used.has(categoryKey(name)))
+}
+export const pendingCategories = () => authorEntry ? [...categoryQueue] : []
 export async function createCategory(name:string) {
   const job=await store.queueCategory(name)
   categoryQueue=await store.categoryJobs()
   const client=api()
   if(!client) throw new Error('分类已保存在本地，请先恢复令牌后重试。')
   const result=await client.addCategory(job.name)
-  await store.confirmCategory(job.name,result.commit)
+  if(!await store.confirmCategory(job,result.commit)) {
+    categoryQueue=await store.categoryJobs()
+    throw new Error('分类任务已在别处更新，请刷新核对。')
+  }
   categoryQueue=await store.categoryJobs()
   return result.name
+}
+export async function deleteCategory(name:string) {
+  const value=normalizeCategory(name)
+  if(articles().some(entry=>categoryKey(entry.category)===categoryKey(value))) {
+    throw new CategoryInUseError()
+  }
+  const job=await store.queueCategory(value,'delete')
+  categoryQueue=await store.categoryJobs()
+  const client=api()
+  if(!client) throw new Error('删除任务已保存在本地，请先恢复令牌后重试。')
+  try {
+    const result=await client.removeCategory(job.name,config.aboutPath,async commit=>{
+      if(!await store.confirmCategory(job,commit,false)) throw new Error('分类任务已在别处更新，请刷新核对。')
+    },job.commit)
+    if(!await store.confirmCategory(job,result.commit)) throw new Error('分类任务已在别处更新，请刷新核对。')
+  } catch(error) {
+    if(error instanceof CategoryInUseError) await store.dropCategory(job)
+    throw error
+  } finally {
+    categoryQueue=await store.categoryJobs()
+  }
 }
 export const about = () => list.get(config.aboutPath)
 export function pendingAttachments(path:string) {
@@ -120,20 +152,25 @@ export async function sync() {
   list = result.entries
   overlays = result.active
   const jobs = authorEntry ? await store.categoryJobs().catch(()=>[]) : []
-  const retiredCategories:string[] = []
+  const retiredCategories:CategoryJob[] = []
   if (fresh) {
-    const deployed = new Set((snapshot.categories ?? []).map(categoryKey))
-    for (const job of jobs) if (deployed.has(categoryKey(job.name)) ||
-      (job.commit && snapshot.sourceCommit && (job.commit===snapshot.sourceCommit ||
-        await included!(job.commit,snapshot.sourceCommit).catch(()=>false)))) {
-      retiredCategories.push(categoryKey(job.name))
+    const deployed = new Set(categoryNames(snapshot.categories??[],snapshot.documents.filter(entry=>!entry.deleted && entry.path!==config.aboutPath)
+      .map(entry=>entry.category)).map(categoryKey))
+    for (const job of jobs) {
+      const present=deployed.has(categoryKey(job.name))
+      const verified=Boolean(job.commit && snapshot.sourceCommit && (job.commit===snapshot.sourceCommit ||
+        await included!(job.commit,snapshot.sourceCommit).catch(()=>false)))
+      if (job.action==='delete' ? !present && verified : present && (verified || !job.commit && !job.id)) {
+        retiredCategories.push(job)
+      }
     }
   }
-  categoryQueue = jobs.filter(job=>!retiredCategories.includes(categoryKey(job.name)))
+  categoryQueue = jobs.filter(job=>!retiredCategories.includes(job))
   if (authorEntry) {
     const pending = await store.drafts().catch(()=>[])
     for (const draft of pending) if (draft.move?.commit) list.delete(draft.move.source)
     if (fresh) await store.acceptSnapshot(snapshot,result.retired,checked?.sourceCommit,retiredCategories).catch(()=>{offline=true})
+    categoryQueue=await store.categoryJobs().catch(()=>categoryQueue)
     if (client) {
       for (const branch of await store.pendingCleanup().catch(()=>[])) {
         try { await client.removeStage(branch); await store.dropCleanup(branch) } catch { /* Retry next sync. */ }
@@ -186,12 +223,19 @@ export async function submit(draft:Draft, progress?:(s:string)=>void) {
       throw new Error('这篇文档缺少有效的创建或更新时间，请先在文档头部补齐日期后再置顶。')
     }
   }
+  if (!draft.baseSha && !draft.move && !draft.pin && draft.path!==config.aboutPath) {
+    let selected:string
+    try { selected=normalizeCategory(draft.meta.category) } catch { throw new Error('请先选择分类') }
+    if ((await store.categoryJobs()).some(job=>job.action==='delete' && categoryKey(job.name)===categoryKey(selected))) {
+      throw new Error('该分类正在删除，请选择其他分类')
+    }
+  }
   if (!draft.job && !draft.move && !draft.pin) draft.meta.updated = new Date().toISOString()
   const delta = draft.move ? await publishMove(draft,api(),store.saveDraft) :
     await publish(draft,api(),async d=>{
       await store.saveDraft(d)
       if (d.job) progress?.(`提交中 · 已传 ${d.job.uploaded.length} 张图`)
-    },draft.pin?.markdown)
+    },draft.pin?.markdown,config.aboutPath)
   delta.operationId = draft.id
   await store.finalize(draft,delta)
   if (delta.removedPath) list.delete(delta.removedPath)

@@ -202,6 +202,39 @@ it('rejects blank titles and path traversal before creating a job', async () => 
   expect(d.job).toBeUndefined()
 })
 
+it('requires a category for new and imported documents before creating a publishing job', async () => {
+  const { api, writes, hook } = github()
+  hook.before = () => { throw new Error('unexpected network request') }
+  const d = draft()
+  d.path = 'docs/imported.md'
+  d.meta.slug = 'imported'
+  d.attachments = []
+  const saved: Draft[] = []
+  await expect(publish(d, api, async value => { saved.push(structuredClone(value)) })).rejects.toThrow('请先选择分类')
+  expect(saved).toHaveLength(1)
+  expect(saved[0].meta.category).toBe('')
+  expect(d.job).toBeUndefined()
+  expect(writes).toEqual([])
+  d.meta.category = '写作'
+  delete hook.before
+  expect((await publish(d, api, save)).entry.category).toBe('写作')
+  expect(writes).toEqual(['PUT /contents/docs/imported.md'])
+})
+
+it('allows editing an old uncategorized published document and the about page', async () => {
+  const { api, files } = github({ 'docs/legacy.md': 'before' })
+  const legacy = draft()
+  legacy.path = 'docs/legacy.md'
+  legacy.meta.slug = 'legacy'
+  legacy.baseSha = blobSha('before')
+  legacy.attachments = []
+  expect((await publish(legacy, api, save)).entry.category).toBe('')
+  expect(files()['docs/legacy.md']).toContain('正文')
+  const about = draft()
+  about.attachments = []
+  expect((await publish(about, api, save)).entry.category).toBe('')
+})
+
 it('limits transient write retries to one and never recreates a deleted document', async () => {
   const { api, hook, writes } = github()
   hook.before = method => {

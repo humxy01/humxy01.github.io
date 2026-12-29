@@ -96,15 +96,34 @@ const serve=async r=>{
     const baseCommit=commits.get(path.slice(gitCommit.length))
     return baseCommit ? r.fulfill({json:{tree:{sha:baseCommit.tree}}}) : r.fulfill({status:404})
   }
+  const gitTree='/repos/reader-fixture/notes/git/trees/'
+  if(path.startsWith(gitTree)&&req.method()==='GET') {
+    const files=trees.get(path.slice(gitTree.length))
+    return files ? r.fulfill({json:{truncated:false,tree:[...files].map(([file,sha])=>({path:file,mode:'100644',type:'blob',sha}))}}) : r.fulfill({status:404})
+  }
+  const gitBlob='/repos/reader-fixture/notes/git/blobs/'
+  if(path.startsWith(gitBlob)&&req.method()==='GET') {
+    const sha=path.slice(gitBlob.length),bytes=blobs.get(sha)
+    return bytes ? r.fulfill({json:{sha,encoding:'base64',content:bytes.toString('base64'),size:bytes.length}}) : r.fulfill({status:404})
+  }
   if(path.endsWith('/git/trees')&&req.method()==='POST') {
     const {base_tree,tree}=req.postDataJSON()
-    assert.ok(trees.has(base_tree),'Move must start from an existing tree')
-    assert.equal(tree.length,2,'Move must delete one path and add one path')
+    assert.ok(trees.has(base_tree),'Git tree writes must start from an existing tree')
     const files=new Map(trees.get(base_tree))
-    for(const {path,mode,type,sha} of tree) {
-      assert.equal(mode,'100644');assert.equal(type,'blob')
-      if(sha===null) {assert.ok(files.delete(path),`Missing move source: ${path}`)}
-      else {assert.ok(blobs.has(sha),`Missing moved blob: ${sha}`);assert.ok(!files.has(path),`Occupied move destination: ${path}`);files.set(path,sha)}
+    if(tree.length===1) {
+      const [entry]=tree
+      assert.equal(entry.path,'categories.json');assert.equal(entry.mode,'100644');assert.equal(entry.type,'blob')
+      assert.equal(typeof entry.content,'string','Category deletion must write the manifest in the Git tree')
+      assert.ok(files.has(entry.path),'Category deletion must replace the existing manifest')
+      const bytes=Buffer.from(entry.content),sha=blobSha(bytes)
+      blobs.set(sha,bytes);files.set(entry.path,sha)
+    } else {
+      assert.equal(tree.length,2,'Move must delete one path and add one path')
+      for(const {path,mode,type,sha} of tree) {
+        assert.equal(mode,'100644');assert.equal(type,'blob')
+        if(sha===null) {assert.ok(files.delete(path),`Missing move source: ${path}`)}
+        else {assert.ok(blobs.has(sha),`Missing moved blob: ${sha}`);assert.ok(!files.has(path),`Occupied move destination: ${path}`);files.set(path,sha)}
+      }
     }
     const next=hash(JSON.stringify([...files]));trees.set(next,files)
     treeWrites.push({base_tree,tree})
@@ -150,7 +169,7 @@ try {
   assert.doesNotMatch(await page.locator('.archive-panel').innerText(),/年度文档|月度文档/)
   await readGo('#/categories');await page.locator('.categories-page .empty').waitFor()
   assert.match(await page.locator('.categories-page .empty').innerText(),/还没有分类/)
-  assert.equal(await page.locator('.categories-page input[aria-label="新分类名称"]').count(),0)
+  assert.equal(await page.locator('.categories-page input[aria-label="请输入分类名称，点击右侧创建"]').count(),0)
   assert.equal(await page.locator('#bar nav a[href="#/categories"]').getAttribute('aria-current'),'page')
   await readGo('#/about');await page.locator('.reading .prose').waitFor()
   await page.waitForFunction(()=>document.title==='关于 · 闲散笔记')
@@ -404,7 +423,31 @@ try {
     assert.equal(await page.locator('.title').inputValue(),item.title)
     await page.locator('.import-dialog').waitFor({state:'detached'})
     assert.equal(uploads,0,'Importing must not publish automatically')
+    const category=page.locator('.editor .category-field select[aria-label="分类"]')
+    assert.equal(await category.inputValue(),'','Imported files may stay uncategorized in local drafts')
+    await page.reload();await page.locator('.editor').waitFor()
+    assert.equal(await category.inputValue(),'')
+    assert.equal(await page.locator('.title').inputValue(),item.title)
+    assert.match(await page.locator('.work textarea').inputValue(),new RegExp(item.body))
+    await page.locator('.editor-head .primary').click()
+    await page.locator('.editor .danger').getByText('请先选择分类',{exact:true}).waitFor()
+    assert.equal(uploads,0,`Uncategorized .${item.extension} must not publish`)
   }
+  await go('#/docs');await page.waitForSelector('#import-toggle')
+  await page.evaluate(()=>{
+    const transfer=new DataTransfer()
+    transfer.items.add(new File(['---\ntitle: 拖入的 Markdown\n---\n拖入的正文'],'拖入.md',{type:'text/markdown'}))
+    document.body.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}))
+  })
+  await page.locator('.editor').waitFor()
+  assert.equal(await page.locator('.title').inputValue(),'拖入的 Markdown')
+  assert.match(await page.locator('.work textarea').inputValue(),/拖入的正文/)
+  await page.reload();await page.locator('.editor').waitFor()
+  assert.equal(await page.locator('.editor .category-field select[aria-label="分类"]').inputValue(),'')
+  assert.match(await page.locator('.work textarea').inputValue(),/拖入的正文/)
+  await page.locator('.editor-head .primary').click()
+  await page.locator('.editor .danger').getByText('请先选择分类',{exact:true}).waitFor()
+  assert.equal(uploads,0,'Dropped uncategorized Markdown must remain local')
   await go('#/drafts');await page.waitForSelector('.manage')
   const beforeCancel=await page.locator('.manage .panel').count()
   await go('#/docs');await page.locator('#import-toggle').click()
@@ -427,6 +470,7 @@ try {
   assert.equal(new URL(page.url()).hash,'#/docs','Closed import must not navigate to a draft')
   await go('#/drafts');await page.waitForSelector('.manage')
   assert.equal(await page.locator('.manage .panel').count(),beforeCancel,'Closed import must not create a draft')
+  index.categories=['写作']
   await go('#/new');await page.waitForSelector('.editor')
   assert.equal(await page.locator('.option').count(),0,'New notes must open directly without a document-type chooser')
   assert.match(await page.locator('.editor-head .sticker').innerText(),/技术笔记/)
@@ -439,6 +483,19 @@ try {
   await page.locator('.work textarea').fill('命令说明\n\n```bash\n$ git status --short\n```')
   await page.waitForSelector('.terminal');await page.reload();await page.waitForSelector('.terminal')
   assert.equal(await page.locator('.title').inputValue(),'终端笔记')
+  const publishCategory=page.locator('.editor .category-field select[aria-label="分类"]')
+  assert.equal(await publishCategory.inputValue(),'','New notes stay locally editable before a category is selected')
+  assert.equal(await publishCategory.locator('option[value=""]').textContent(),'请选择分类（发布前必选）')
+  const beforeUncategorizedPublish=commit
+  await page.locator('.editor-head .primary').click()
+  await page.locator('.editor .danger').getByText('请先选择分类',{exact:true}).waitFor()
+  assert.equal(commit,beforeUncategorizedPublish,'A missing category must not start a remote publish')
+  assert.equal(uploads,0)
+  assert.equal(await page.locator('.title').inputValue(),'终端笔记','The blocked draft stays editable')
+  await publishCategory.selectOption('写作')
+  await page.locator('.editor-head small.muted').getByText('已保存到本地 · 刚刚').waitFor()
+  await page.reload();await page.waitForSelector('.editor')
+  assert.equal(await publishCategory.inputValue(),'写作','Choosing a category must persist locally')
   await page.locator('.editor-head .primary').click();await page.waitForSelector('.reader')
   const article=page.url();await page.reload();await page.waitForSelector('.reader .terminal')
   const created=/^created: ['"]?(\d{4})-(\d{2})-\d{2}/m.exec([...pagesDocs.values()][0]||'')
@@ -1001,7 +1058,7 @@ try {
   assert.equal((await categoryPage.locator('.category-entry strong').allTextContents()).includes('仅已删除'),false,'Deleted-only categories must stay hidden')
   assert.equal(await categoryPage.locator('.category-entry[href="'+toolHash+'"] small').innerText(),'1 篇文档')
   assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"] small').innerText(),'0 篇文档')
-  assert.equal(await categoryPage.locator('.category-form, .category-status, input[aria-label="新分类名称"]').count(),0,'Public categories are read-only')
+  assert.equal(await categoryPage.locator('.category-form, .category-status, .category-delete, input[aria-label="请输入分类名称，点击右侧创建"]').count(),0,'Public categories are read-only')
   await categoryPage.locator('.category-entry[href="'+toolHash+'"]').click()
   await categoryPage.locator('.category-detail h1').waitFor()
   assert.equal(await categoryPage.locator('.category-detail h1').innerText(),toolCategory)
@@ -1073,28 +1130,40 @@ try {
   await noNativeAutocomplete(categoryPage)
   assert.equal(await categoryPage.locator('.mode').innerText(),'当前为作者模式')
   await categoryPage.setViewportSize({width:320,height:850});await categoryFit()
-  const categoryField=categoryPage.locator('input[aria-label="新分类名称"]')
+  const categoryField=categoryPage.locator('input[aria-label="请输入分类名称，点击右侧创建"]')
   assert.ok(await categoryField.isVisible(),'Authors must be able to create categories on phones')
+  assert.equal(await categoryField.getAttribute('placeholder'),'请输入分类名称，点击右侧创建')
   assert.equal(await categoryField.evaluate(input=>getComputedStyle(input).borderRadius),'8px 11px 7px 9px')
+  for(const name of [toolCategory,writingCategory,emptyCategory]) {
+    const remove=categoryPage.getByRole('button',{name:`删除分类：${name}`})
+    assert.equal(await remove.count(),1,'Every author category card must offer deletion')
+    assert.ok(await remove.evaluate(button=>button.closest('a')===null),'Delete must not navigate into the category')
+  }
+  const beforeUsedDelete=commit, beforeUsedTreeWrites=treeWrites.length
+  await categoryPage.getByRole('button',{name:`删除分类：${toolCategory}`}).click()
+  await categoryPage.locator('#notice').getByText('该分类下还有文档，无法删除该分类',{exact:true}).waitFor()
+  assert.equal(commit,beforeUsedDelete,'Deleting a nonempty category must not contact GitHub')
+  assert.equal(treeWrites.length,beforeUsedTreeWrites)
+  assert.equal(await categoryPage.locator('.category-entry[href="'+toolHash+'"]').count(),1)
   await categoryField.fill(' / ');await categoryPage.getByRole('button',{name:'创建分类'}).click()
   assert.match(await categoryPage.locator('.categories-page [role="alert"]').innerText(),/不能包含/)
   await categoryField.fill(toolCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()
   assert.match(await categoryPage.locator('.categories-page [role="alert"]').innerText(),/分类已存在/)
   const beforeCategoryUploads=uploads
   await categoryField.fill(newCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()
-  await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] + .category-status').waitFor()
+  await categoryPage.locator('.category-tile:has(.category-entry[href="'+newCategoryHash+'"]) .category-status').waitFor()
   assert.equal(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] small').innerText(),'0 篇文档')
-  assert.match(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] + .category-status').innerText(),/已写入 GitHub · 等待部署/)
+  assert.match(await categoryPage.locator('.category-tile:has(.category-entry[href="'+newCategoryHash+'"]) .category-status').innerText(),/已写入 GitHub · 等待部署/)
   assert.equal(uploads,beforeCategoryUploads+1)
   assert.deepEqual(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()).categories,[newCategory])
   assert.equal(index.categories.includes(newCategory),false,'Creating a category must not change the deployed snapshot')
   rejectCategoryWrite=true
   await categoryField.fill(queuedCategory);await categoryPage.getByRole('button',{name:'创建分类'}).click()
-  await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status').waitFor()
-  assert.match(await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status').innerText(),/待提交 · 仅本机可见/)
-  await categoryPage.reload();await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status').waitFor()
-  await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"] + .category-status button').click()
-  await categoryPage.waitForFunction(hash=>document.querySelector(`.category-entry[href="${hash}"] + .category-status`)?.textContent.includes('等待部署'),queuedCategoryHash)
+  await categoryPage.locator('.category-tile:has(.category-entry[href="'+queuedCategoryHash+'"]) .category-status').waitFor()
+  assert.match(await categoryPage.locator('.category-tile:has(.category-entry[href="'+queuedCategoryHash+'"]) .category-status').innerText(),/待提交 · 仅本机可见/)
+  await categoryPage.reload();await categoryPage.locator('.category-tile:has(.category-entry[href="'+queuedCategoryHash+'"]) .category-status').waitFor()
+  await categoryPage.locator('.category-tile:has(.category-entry[href="'+queuedCategoryHash+'"]) .category-status button').click()
+  await categoryPage.waitForFunction(hash=>document.querySelector(`.category-tile:has(.category-entry[href="${hash}"]) .category-status`)?.textContent.includes('等待部署'),queuedCategoryHash)
   assert.deepEqual(new Set(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()).categories),new Set([newCategory,queuedCategory]))
   await categoryPage.goto(authorBase+newCategoryHash);await categoryPage.locator('.category-detail .empty').waitFor()
   assert.match(await categoryPage.locator('.category-notice').innerText(),/等待 Pages 部署/)
@@ -1129,7 +1198,83 @@ try {
   await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"]').waitFor()
   assert.equal(await categoryPage.locator('.category-entry[href="'+queuedCategoryHash+'"]').count(),1)
   assert.equal(await categoryPage.locator('.category-entry[href="'+newCategoryHash+'"] small').innerText(),'1 篇文档')
-  assert.equal(await categoryPage.locator('.category-form, .category-status').count(),0)
+  assert.equal(await categoryPage.locator('.category-form, .category-status, .category-delete').count(),0)
+
+  // The deployed empty category remains public until the remote deletion is deployed.
+  const remoteOnly='docs/remote-only-category.md'
+  writeFixture('categories.json',JSON.stringify({categories:[toolCategory,emptyCategory,newCategory,queuedCategory]})+'\n')
+  writeFixture(remoteOnly,`---\ntitle: 未部署的文档\ncategory: ${emptyCategory}\n---\n远端仍在使用此分类。`)
+  await categoryPage.goto(authorBase+'#/categories');await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').waitFor()
+  const emptyDelete=categoryPage.getByRole('button',{name:`删除分类：${emptyCategory}`})
+  const beforeCancelDelete=commit
+  let confirmation=''
+  categoryPage.once('dialog',async dialog=>{confirmation=dialog.message();await dialog.dismiss()})
+  await emptyDelete.click()
+  assert.match(confirmation,/确定删除空分类/,'Empty-category deletion must use a native confirmation')
+  assert.equal(commit,beforeCancelDelete,'Cancel must not delete the category remotely')
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').count(),1)
+  assert.equal(await categoryPage.locator('.category-removal').count(),0)
+  const beforeRemoteGuard=treeWrites.length
+  categoryPage.once('dialog',dialog=>dialog.accept())
+  await emptyDelete.click()
+  await categoryPage.locator('#notice').getByText('该分类下还有文档，无法删除该分类',{exact:true}).waitFor()
+  await categoryPage.waitForFunction(name=>!document.querySelector(`[aria-label="删除分类：${name}"]`)?.disabled,emptyCategory)
+  assert.equal(treeWrites.length,beforeRemoteGuard,'An undeployed remote document must block category deletion')
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').count(),1)
+  assert.equal(await categoryPage.locator('.category-removal').count(),0)
+  writeFixture(remoteOnly,'---\ntitle: 未部署的文档\n---\n现在不属于任何分类。')
+  const beforeEmptyDelete=commit, beforeEmptyTree=commits.get(commit).tree, beforeEmptyUploads=uploads
+  categoryPage.once('dialog',dialog=>dialog.accept())
+  await emptyDelete.click()
+  await categoryPage.locator('.category-removal').filter({hasText:emptyCategory}).waitFor()
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').count(),0,'Authors hide a category pending removal')
+  assert.match(await categoryPage.locator('.category-removal').innerText(),/已从 GitHub 删除 · 等待部署/)
+  assert.equal(uploads,beforeEmptyUploads,'Deletion must commit a Git tree, not PUT Markdown')
+  assert.notEqual(commit,beforeEmptyDelete)
+  assert.deepEqual(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()).categories,[toolCategory,newCategory,queuedCategory])
+  assert.deepEqual(treeWrites.at(-1),{base_tree:beforeEmptyTree,tree:[{path:'categories.json',mode:'100644',type:'blob',
+    content:JSON.stringify({categories:[toolCategory,newCategory,queuedCategory]})+'\n'}]})
+  assert.deepEqual(commitWrites.at(-1),{message:`Remove category ${emptyCategory}`,tree:commits.get(commit).tree,parents:[beforeEmptyDelete]})
+  assert.deepEqual(refWrites.at(-1),{sha:commit,force:false})
+  await categoryPage.reload();await categoryPage.locator('.category-removal').filter({hasText:emptyCategory}).waitFor()
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').count(),0)
+  await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').waitFor()
+  assert.equal(await categoryPage.locator('.category-delete, .category-removal').count(),0,'Readers cannot delete or see pending author removals')
+  index.categories=index.categories.filter(name=>name!==emptyCategory)
+  index.sourceCommit=commit
+  await categoryPage.goto(authorBase+'#/categories');await categoryPage.locator('.category-entry[href="'+toolHash+'"]').waitFor()
+  assert.equal(await categoryPage.locator('.category-removal').count(),0,'A deployed removal clears the pending UI')
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').count(),0)
+  await categoryPage.goto(base+'#/categories');await categoryPage.locator('.category-entry[href="'+toolHash+'"]').waitFor()
+  assert.equal(await categoryPage.locator('.category-entry[href="'+emptyCategoryHash+'"]').count(),0)
+  assert.equal(await categoryPage.locator('.category-delete').count(),0)
+
+  // Existing uncategorized documents and the about page remain editable without choosing a category.
+  const uncategorizedPath=categoryDocs[2].path
+  categoryDocs[2].contentSha=writeFixture(uncategorizedPath,'---\ntitle: Git 未分类示例\ncreated: 2026-08-03\nupdated: 2026-08-03\n---\n## Git 未分类正文\n\n没有分类。')
+  index.sourceCommit=commit
+  await categoryPage.goto(authorBase+'#/docs/uncategorized');await categoryPage.locator('.reader').waitFor()
+  await categoryPage.getByText('编辑',{exact:true}).click();await categoryPage.locator('.editor').waitFor()
+  assert.equal(await categoryPage.locator('.editor .category-field select[aria-label="分类"]').inputValue(),'')
+  await categoryPage.locator('.title').fill('修改旧的未分类文档')
+  await categoryPage.locator('.editor-head small.muted').getByText('已保存到本地 · 刚刚').waitFor()
+  await categoryPage.reload();await categoryPage.locator('.editor').waitFor()
+  assert.equal(await categoryPage.locator('.editor .category-field select[aria-label="分类"]').inputValue(),'')
+  await categoryPage.locator('.editor-head .primary').click();await categoryPage.locator('.reader').waitFor()
+  assert.equal(await categoryPage.locator('.reading h1').innerText(),'修改旧的未分类文档')
+  assert.match(blobs.get(currentFiles().get(uncategorizedPath)).toString(),/修改旧的未分类文档/)
+  const aboutPath='docs/about.md'
+  const aboutMarkdown=(await readFile('dist/docs/about.md','utf8')).replace(/^category: 站务\n/m,'')
+  assert.doesNotMatch(aboutMarkdown,/^category:/m)
+  index.about={...index.about,contentSha:writeFixture(aboutPath,aboutMarkdown),category:''}
+  index.sourceCommit=commit
+  await categoryPage.goto(authorBase+'#/about');await categoryPage.reload();await categoryPage.locator('.reader').waitFor()
+  await categoryPage.getByText('编辑此页',{exact:true}).click();await categoryPage.locator('.editor').waitFor()
+  assert.equal(await categoryPage.locator('.category-field').count(),0,'About edits do not require a category')
+  await categoryPage.locator('.title').fill('更新的关于页')
+  await categoryPage.locator('.editor-head .primary').click();await categoryPage.locator('.reading h1').waitFor()
+  assert.equal(await categoryPage.locator('.reading h1').innerText(),'更新的关于页')
+  assert.match(blobs.get(currentFiles().get(aboutPath)).toString(),/更新的关于页/)
   await categoryPage.close()
 
   const pagedEntries=Array.from({length:52},(_,index)=>{
@@ -1505,6 +1650,6 @@ try {
   await edgePage.close()
 
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, publish, monthly archive, categories, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
 finally {await browser.close()}

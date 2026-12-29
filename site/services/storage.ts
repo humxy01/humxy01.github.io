@@ -39,20 +39,37 @@ export async function changes():Promise<Delta[]> {
   return [...legacy,...events.map((event,i)=>({...event,sequence:keys[i]}))]
 }
 export const categoryJobs = async () => (await open()).getAll('categoryJobs')
-export async function queueCategory(value:string) {
+const sameCategoryJob = (a:CategoryJob|undefined,b:CategoryJob) => !!a && a.id===b.id &&
+  (a.action??'add')===(b.action??'add') && categoryKey(a.name)===categoryKey(b.name)
+export async function queueCategory(value:string,action:'add'|'delete'='add') {
   const name=normalizeCategory(value), key=categoryKey(name)
   const tx=(await open()).transaction('categoryJobs','readwrite')
   const existing=await tx.store.get(key)
-  if(!existing) await tx.store.put({name},key)
+  if(existing && action==='add' && existing.action==='delete') {
+    await tx.done
+    throw new Error('该分类正在删除，请先完成删除任务。')
+  }
+  if(existing && (existing.action??'add')===action) { await tx.done;return existing }
+  const job:CategoryJob={name,action,id:crypto.randomUUID()}
+  await tx.store.put(job,key)
   await tx.done
-  return existing ?? {name}
+  return job
 }
-export async function confirmCategory(name:string,commit:string) {
+export async function confirmCategory(job:CategoryJob,commit:string,applied=true) {
   if(!/^[a-f0-9]{40}$/.test(commit)) throw new Error('无效的 Git SHA')
-  const key=categoryKey(name)
+  const key=categoryKey(job.name)
   const tx=(await open()).transaction('categoryJobs','readwrite')
-  const job=await tx.store.get(key)
-  if(job) await tx.store.put({...job,commit},key)
+  const current=await tx.store.get(key)
+  const matches=sameCategoryJob(current,job)
+  if(current && matches) await tx.store.put({...current,commit,...(current.action==='delete' && {applied})},key)
+  await tx.done
+  return matches
+}
+export async function dropCategory(job:CategoryJob) {
+  const key=categoryKey(job.name)
+  const tx=(await open()).transaction('categoryJobs','readwrite')
+  const current=await tx.store.get(key)
+  if(sameCategoryJob(current,job) && !current?.commit) await tx.store.delete(key)
   await tx.done
 }
 export const getCache = async (key:string) => (await open()).get('cache',key)
@@ -108,7 +125,7 @@ export async function retire(delta:Delta) {
   }
   await tx.done
 }
-export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previous?:string, retiredCategories:string[]=[]) {
+export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previous?:string, retiredCategories:CategoryJob[]=[]) {
   const tx = (await open()).transaction(['cache','changes','events','categoryJobs'],'readwrite')
   const cache = tx.objectStore('cache')
   const current = await cache.get('checkpoint')
@@ -124,7 +141,10 @@ export async function acceptSnapshot(snapshot:Snapshot, retired:Delta[], previou
     }
   }
   const jobs=tx.objectStore('categoryJobs')
-  for(const key of retiredCategories) await jobs.delete(key)
+  for(const job of retiredCategories) {
+    const key=categoryKey(job.name), current=await jobs.get(key)
+    if(sameCategoryJob(current,job) && current?.commit===job.commit) await jobs.delete(key)
+  }
   await cache.put(snapshot,'checkpoint')
   await cache.put(snapshot,'index')
   await tx.done
