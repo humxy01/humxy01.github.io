@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { zipSync, strToU8 } from 'fflate'
+import MarkdownIt from 'markdown-it'
 import { describe, expect, it, vi } from 'vitest'
 import { convertDocument, wordToMarkdown } from '../site/services/imports'
 import { makeDraft } from '../site/services/drafts'
@@ -22,6 +23,7 @@ function docx(body: string) {
 const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
 const lakeSource = 'https://cdn.nlark.com/yuque/0/2026/png/sample.png'
 const lakeCard = (src = lakeSource, metadata: Record<string, unknown> = {}) => `<card type="inline" name="image" value="data:${encodeURIComponent(JSON.stringify({src,name:'image.png',status:'done',style:'none',rotation:0,crop:[0,0,1,1],...metadata}))}"></card>`
+const lakeCodeCard = (code: string, mode = 'shell', metadata: Record<string, unknown> = {}) => `<card type="inline" name="codeblock" value="data:${encodeURIComponent(JSON.stringify({mode,code,autoWrap:false,name:'',search:'',...metadata}))}"></card>`
 const lake = (body: string, title = 'lake测试正文') => `<!doctype lake><title>${title}</title><meta name="doc-version" content="1" />${body}`
 const png = new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1])
 
@@ -108,6 +110,58 @@ describe('browser document import', () => {
     const result = await convertDocument(asFile('format.lake', lake('<pre><code class="language-ts">const n = 1</code></pre><ol start="4"><li>四</li><li>五</li></ol>')))
     expect(result.body).toMatch(/```ts\nconst n = 1\n```/)
     expect(result.body).toMatch(/4\. +四\n5\. +五/)
+  })
+
+  it('imports encoded Lake code cards as ordered, inert fenced blocks', async () => {
+    const shell = 'printf "<code>&"\n```not a fence\n最后一行\n'
+    const plain = '<script>alert(1)</script>\n'
+    const source = lake(`<h1>代码目录</h1><p>前言</p><p>${lakeCodeCard(shell)}</p><p>分隔</p><p>${lakeCodeCard(plain, 'plain')}</p><p>${lakeCodeCard('Get-Date\n', 'powershell')}</p><p>结尾</p>`)
+    const result = await convertDocument(asFile('目录.lake', source))
+    const blocks = new MarkdownIt().parse(result.body, {}).filter(token => token.type === 'fence')
+    expect(result.title).toBe('lake测试正文')
+    expect(blocks.map(({info,content}) => [info,content])).toEqual([
+      ['shell',shell],['',plain],['powershell','Get-Date\n']
+    ])
+    expect(result.body).toMatch(/^# 代码目录\s+前言/)
+    expect(result.body!.indexOf('分隔')).toBeGreaterThan(result.body!.indexOf('最后一行'))
+    expect(result.body!.indexOf('结尾')).toBeGreaterThan(result.body!.indexOf('Get-Date'))
+    expect(result.body).not.toMatch(/<card|data:%7b|autoWrap/)
+    expect(result.attachments).toEqual([])
+  })
+
+  it('imports code and image cards together in document order', async () => {
+    const fetchImage = vi.fn(async () => new Response(png, { headers: { 'content-type': 'image/png' } }))
+    vi.stubGlobal('fetch', fetchImage)
+    vi.stubGlobal('createImageBitmap', async () => ({width:200,height:100,close() {}}))
+    try {
+      const source = lake(`<p>第一段</p><p>${lakeCodeCard('echo ready', 'shell')}</p><p>中间</p><p>${lakeCard()}</p><p>末段</p>`)
+      const result = await convertDocument(asFile('mixed.lake', source), {slug:'lake-demo'})
+      expect(result.body).toMatch(/```shell\necho ready\n```/)
+      expect(result.body!.indexOf('第一段')).toBeLessThan(result.body!.indexOf('echo ready'))
+      expect(result.body!.indexOf('echo ready')).toBeLessThan(result.body!.indexOf('中间'))
+      expect(result.body!.indexOf('中间')).toBeLessThan(result.body!.indexOf('![图片]'))
+      expect(result.body!.indexOf('![图片]')).toBeLessThan(result.body!.indexOf('末段'))
+      expect(result.attachments).toHaveLength(1)
+      expect(fetchImage).toHaveBeenCalledTimes(1)
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('limits only Lake image cards, not documents with many code blocks', async () => {
+    const cards = Array.from({ length: 21 }, (_, i) => lakeCodeCard(`第 ${i + 1} 段`, 'plain'))
+    const result = await convertDocument(asFile('long.lake', lake(cards.join(''))))
+    const blocks = new MarkdownIt().parse(result.body, {}).filter(token => token.type === 'fence')
+    expect(blocks).toHaveLength(21)
+    expect(blocks[0].content).toBe('第 1 段\n')
+    expect(blocks[20].content).toBe('第 21 段\n')
+    await expect(convertDocument(asFile('many-images.lake', lake(Array.from({length:21}, () => lakeCard()).join(''))), {slug:'demo'})).rejects.toThrow(/图片数量过多/)
+  })
+
+  it('rejects invalid Lake code cards without producing partial text', async () => {
+    await expect(convertDocument(asFile('nested.lake', lake(lakeCodeCard('x').replace('</card>', '<span>extra</span></card>'))))).rejects.toThrow(/代码卡片的嵌套内容/)
+    await expect(convertDocument(asFile('bad.lake', lake('<card type="inline" name="codeblock" value="data:%7Bbroken"></card>')))).rejects.toThrow(/代码卡片数据不正确/)
+    await expect(convertDocument(asFile('mode.lake', lake(lakeCodeCard('x', 'ts`<script>'))))).rejects.toThrow(/缺少有效语言/)
+    await expect(convertDocument(asFile('code.lake', lake(lakeCodeCard('x', 'shell', {code:42}))))).rejects.toThrow(/缺少有效语言或代码/)
+    await expect(convertDocument(asFile('type.lake', lake(lakeCodeCard('x').replace('type="inline"', 'type="block"'))))).rejects.toThrow(/尚未支持的卡片/)
   })
 
   it('rejects unknown Lake syntax and unsafe image sources instead of silently losing cards', async () => {

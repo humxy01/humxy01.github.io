@@ -41,19 +41,35 @@ function normalizeHeadings(markdown: string): string {
 
 interface LakeOptions { slug: string; signal?: AbortSignal }
 
+function lakeCardData(card: Element, kind: string): Record<string, unknown> {
+  if (card.childNodes.length) throw new Error(`该 Lake ${kind}卡片的嵌套内容尚未支持。`)
+  const value = card.getAttribute('value') ?? ''
+  if (!/^data:%7b/i.test(value)) throw new Error(`Lake ${kind}卡片数据不正确。`)
+  try {
+    const decoded: unknown = JSON.parse(decodeURIComponent(value.slice(5)))
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('invalid card')
+    return decoded as Record<string, unknown>
+  } catch { throw new Error(`Lake ${kind}卡片数据不正确。`) }
+}
+
+function lakeCodeBlock(card: Element): HTMLElement {
+  const { mode, code } = lakeCardData(card, '代码')
+  if (typeof mode !== 'string' || !/^[a-z0-9][a-z0-9_+.#-]{0,49}$/i.test(mode) || typeof code !== 'string') {
+    throw new Error('Lake 代码卡片缺少有效语言或代码。')
+  }
+  const pre = card.ownerDocument.createElement('pre')
+  const element = card.ownerDocument.createElement('code')
+  if (mode !== 'plain') element.className = `language-${mode}`
+  element.textContent = code
+  pre.append(element)
+  return pre
+}
+
 function lakeImageSource(card: Element): URL {
   if (card.getAttribute('name') !== 'image' || card.getAttribute('type') !== 'inline') {
     throw new Error('该 Lake 文件包含尚未支持的卡片，无法完整导入。')
   }
-  if (card.childNodes.length) throw new Error('该 Lake 图片卡片的嵌套内容尚未支持。')
-  const value = card.getAttribute('value') ?? ''
-  if (!/^data:%7b/i.test(value)) throw new Error('Lake 图片卡片数据不正确。')
-  let data: Record<string, unknown>
-  try {
-    const decoded: unknown = JSON.parse(decodeURIComponent(value.slice(5)))
-    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('invalid card')
-    data = decoded as Record<string, unknown>
-  } catch { throw new Error('Lake 图片卡片数据不正确。') }
+  const data = lakeCardData(card, '图片')
   if (data.crop !== undefined && (!Array.isArray(data.crop) ||
     data.crop.length !== 4 || data.crop.some((n,i) => n !== [0,0,1,1][i])) ||
     data.rotation !== undefined && data.rotation !== 0 ||
@@ -196,14 +212,18 @@ async function lakeToMarkdown(raw: string, options?: LakeOptions) {
   }
   if (document.body.querySelector('a[href^="#"]')) throw new Error('该 Lake 文件包含尚未支持的目录锚点链接。')
   const cards = [...document.body.querySelectorAll('card')]
-  if (cards.length > lakeCardLimit) throw new Error('Lake 图片数量过多，请拆分后导入。')
-  const sources = cards.map(lakeImageSource)
-  if (sources.length && !options?.slug) throw new Error('Lake 图片导入需要先创建本地草稿。')
+  const images: { card: Element; url: URL }[] = []
+  for (const card of cards) {
+    if (card.getAttribute('name') === 'codeblock' && card.getAttribute('type') === 'inline') {
+      card.replaceWith(lakeCodeBlock(card))
+    } else images.push({ card, url: lakeImageSource(card) })
+  }
+  if (images.length > lakeCardLimit) throw new Error('Lake 图片数量过多，请拆分后导入。')
+  if (images.length && !options?.slug) throw new Error('Lake 图片导入需要先创建本地草稿。')
   const attachments: Attachment[] = []
   const imported = new Map<string, Attachment>()
   let downloaded = 0
-  for (const [index, card] of cards.entries()) {
-    const url = sources[index]
+  for (const { card, url } of images) {
     let attachment = imported.get(url.href)
     if (!attachment) {
       const image = await downloadLakeImage(url, options!.slug, lakeTotalLimit - downloaded, options?.signal)

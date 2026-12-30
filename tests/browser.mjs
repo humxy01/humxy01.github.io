@@ -20,6 +20,8 @@ const lakeImageURL='https://cdn.nlark.com/yuque/0/2026/png/sample.png'
 const lakeImage=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjYGBg+A8AAQQBAHAgZQsAAAAASUVORK5CYII=','base64')
 const lakeCard=`<card type="inline" name="image" value="data:${encodeURIComponent(JSON.stringify({src:lakeImageURL,name:'image.png',status:'done'}))}"></card>`
 const lakeDocument=`<!doctype lake><title>湖泊测试笔记</title><meta name="doc-version" content="1" /><p data-lake-id="sample"><span>测试图片</span></p><p>${lakeCard}</p>`
+const lakeCodeCard=(code,mode)=>`<card type="inline" name="codeblock" value="data:${encodeURIComponent(JSON.stringify({mode,code,name:'',search:'',autoWrap:false}))}"></card>`
+const lakeCodeDocument=`<!doctype lake><title>代码目录</title><h1>代码目录</h1><p>开头</p>${Array.from({length:20},(_,i)=>`<p>${lakeCodeCard(`第 ${i+1} 段\n`,i%2?'plain':'shell')}</p>`).join('')}<p>结尾</p>`
 let lakeImageStatus=200, lakeFetches=0
 const docx=zipSync({
   '[Content_Types].xml':strToU8('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
@@ -199,8 +201,7 @@ const noNativeAutocomplete=async target=>assert.deepEqual(await target.locator('
 ),[],'All fields and forms must disable browser history suggestions')
 try {
   await readGo('#/');await page.waitForSelector('.home')
-  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'./favicon.svg')
-  assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'favicon.svg')
+  assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'notebook.svg')
   assert.equal(await page.locator('.mode').innerText(),'当前为阅读模式')
   assert.equal(await page.locator('a[href="#/settings"], input[type=password]').count(),0)
   assert.doesNotMatch(await page.locator('.home .empty').innerText(),/令牌|设置|写作/)
@@ -255,6 +256,7 @@ try {
     const theme=await themeColors()
     assert.equal(theme.mode,mode);assert.equal(theme.background,background)
     assert.equal(await page.locator('.brand img').getAttribute('src'),base+(mode==='dark'?'notebook-dark.svg':'notebook.svg'))
+    assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+(mode==='dark'?'notebook-dark.svg':'notebook.svg'))
     assert.ok(await page.locator('.brand img').evaluate(image=>image.complete&&image.naturalWidth>0))
     assert.equal(theme.actualBackground,theme.expectedBackground)
     assert.equal(theme.actualInk,theme.expectedInk)
@@ -298,6 +300,15 @@ try {
   await page.emulateMedia({colorScheme:'light'})
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='light')
   await assertTheme('light','#f8f6ee')
+  const privateContext=await browser.newContext({colorScheme:'dark'})
+  const privatePage=await privateContext.newPage()
+  await privatePage.route('**/*',serve)
+  await privatePage.goto(base+'#/')
+  await privatePage.locator('.home').waitFor()
+  assert.equal(await privatePage.evaluate(()=>document.documentElement.dataset.theme),'dark')
+  assert.equal(await privatePage.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'notebook-dark.svg',
+    'A fresh private-style browser context uses the white tab icon in dark mode')
+  await privateContext.close()
   for(const width of [320,390,768,1280]) {
     await page.setViewportSize({width,height:850});await fit()
     await readGo('#/docs');await page.waitForSelector('.documents');await fit()
@@ -310,8 +321,7 @@ try {
   assert.equal(await page.locator('.address').innerText(),'github.com/reader-fixture')
   assert.equal(await page.locator('.mode').innerText(),'当前为阅读模式')
   assert.equal(await page.locator('.brand img').getAttribute('src'),base+'notebook.svg')
-  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'../favicon.svg')
-  assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'favicon.svg')
+  assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'notebook.svg')
   const faviconPage=await browser.newPage()
   await faviconPage.route('**/*',serve)
   await faviconPage.emulateMedia({colorScheme:'light'})
@@ -1395,8 +1405,7 @@ try {
   const filterOptions=target=>target.locator('select[aria-label="全部分类"]').evaluate(select=>
     [...select.options].slice(1).map(option=>option.value))
   await authorOrder.goto(authorBase+'#/categories');await assertCategoryOrder(authorOrder,originalOrder)
-  assert.equal(await authorOrder.locator('link[rel="icon"]').getAttribute('href'),'../favicon.svg')
-  assert.equal(await authorOrder.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'favicon.svg')
+  assert.equal(await authorOrder.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'notebook.svg')
   assert.equal(await authorOrder.locator('.category-drag, .category-move, .category-order button').count(),0,
     'Unverified authors must not see reorder controls')
   await authorOrder.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
@@ -1999,6 +2008,21 @@ try {
   await page.evaluate(()=>window.restoreLakeFetch())
   await go('#/drafts');await page.locator('.manage').waitFor()
   assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'Cancelled Lake download must not create a draft')
+
+  await openLake()
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'代码目录.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeCodeDocument)})
+  await page.locator('.editor .preview .prose pre code').last().waitFor()
+  const codeBody=await page.locator('.work textarea').inputValue()
+  assert.equal((codeBody.match(/^```shell$/gm)||[]).length,10)
+  assert.equal((codeBody.match(/^```$/gm)||[]).length,30)
+  assert.match(codeBody,/^# 代码目录/m)
+  assert.match(codeBody,/第 1 段/)
+  assert.match(codeBody,/第 20 段/)
+  assert.equal(await page.locator('.editor .preview .prose pre code').count(),20)
+  assert.equal(await page.locator('.title').inputValue(),'代码目录')
+  assert.equal(uploads,beforeLakeUploads,'Importing Lake code blocks must not publish automatically')
+  await page.reload();await page.locator('.editor .preview .prose pre code').last().waitFor()
+  assert.equal(await page.locator('.work textarea').inputValue(),codeBody)
 
   await openLake()
   await page.locator('.import-dialog input[type=file]').setInputFiles({name:'湖泊测试正文.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeDocument)})
