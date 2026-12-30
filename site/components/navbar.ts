@@ -71,7 +71,8 @@ function openSearch() {
 
 export function navbar(key:string,resetSearch=false) {
   if(resetSearch)closeSearch()
-  const brand=link(config.site.title,'#/','brand'); brand.prepend(picture(url('notebook.svg')))
+  const dark=document.documentElement.dataset.theme==='dark'
+  const brand=link(config.site.title,'#/','brand'); brand.prepend(picture(url(dark?'notebook-dark.svg':'notebook.svg')))
   const nav=el('nav'); nav.setAttribute('aria-label','主导航')
   for(const item of config.nav) {
     if(item.key==='search') {
@@ -86,7 +87,6 @@ export function navbar(key:string,resetSearch=false) {
       nav.append(a)
     }
   }
-  const dark=document.documentElement.dataset.theme==='dark'
   const tools=el('div','tools',tool(dark?Sun:Moon,dark?'切换浅色':'切换深色',()=>setTheme(dark?'light':'dark')))
   if(authorEntry) {
     const settings=link('','#/settings','tool',Settings); settings.title='设置'; settings.setAttribute('aria-label','设置')

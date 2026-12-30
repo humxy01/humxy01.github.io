@@ -254,6 +254,8 @@ try {
     await page.waitForFunction(bg=>getComputedStyle(document.body).backgroundColor===`rgb(${[1,3,5].map(i=>parseInt(bg.slice(i,i+2),16)).join(', ')})`,background)
     const theme=await themeColors()
     assert.equal(theme.mode,mode);assert.equal(theme.background,background)
+    assert.equal(await page.locator('.brand img').getAttribute('src'),base+(mode==='dark'?'notebook-dark.svg':'notebook.svg'))
+    assert.ok(await page.locator('.brand img').evaluate(image=>image.complete&&image.naturalWidth>0))
     assert.equal(theme.actualBackground,theme.expectedBackground)
     assert.equal(theme.actualInk,theme.expectedInk)
     assert.equal(theme.surface,theme.expectedSurface)
@@ -314,11 +316,19 @@ try {
   await faviconPage.route('**/*',serve)
   await faviconPage.emulateMedia({colorScheme:'light'})
   await faviconPage.goto(base+'favicon.svg')
-  assert.equal(await faviconPage.evaluate(()=>getComputedStyle(document.documentElement).stroke),'rgb(73, 73, 55)')
+  assert.equal(await faviconPage.evaluate(()=>getComputedStyle(document.documentElement).fill),'rgb(0, 0, 0)')
+  const featherPath=await faviconPage.locator('path').getAttribute('d')
+  assert.match(featherPath,/^M103\.616,221\.205/)
   await faviconPage.emulateMedia({colorScheme:'dark'})
-  await faviconPage.waitForFunction(()=>getComputedStyle(document.documentElement).stroke==='rgb(255, 255, 255)')
-  assert.equal(await faviconPage.locator('path').nth(3).evaluate(path=>getComputedStyle(path).fill),'rgb(88, 105, 87)',
-    'A darker page fill keeps the white favicon lines visible')
+  await faviconPage.waitForFunction(()=>getComputedStyle(document.documentElement).fill==='rgb(255, 255, 255)')
+  await faviconPage.goto(base+'notebook.svg')
+  assert.equal(await faviconPage.evaluate(()=>getComputedStyle(document.documentElement).fill),'rgb(0, 0, 0)',
+    'The light header logo stays dark even with a dark browser preference')
+  assert.equal(await faviconPage.locator('path').getAttribute('d'),featherPath)
+  await faviconPage.goto(base+'notebook-dark.svg')
+  assert.equal(await faviconPage.evaluate(()=>getComputedStyle(document.documentElement).fill),'rgb(255, 255, 255)',
+    'The dark header logo is white')
+  assert.equal(await faviconPage.locator('path').getAttribute('d'),featherPath)
   await faviconPage.close()
   assert.deepEqual(await page.locator('#bar nav').locator('a,button').allTextContents(),['搜索','首页','文档','分类','关于'])
   for(const width of [320,390,768,900,1150,1151,1280]) {

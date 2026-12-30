@@ -35,7 +35,7 @@ main{padding:54px 0 92px}
 #bar{position:sticky;top:0;z-index:10;background:var(--bg)}
 #bar::after{display:block;content:'';height:2px;background:var(--line);clip-path:polygon(0 25%,21% 0,34% 29%,55% 7%,76% 26%,100% 1%,100% 64%,72% 99%,52% 63%,26% 100%,0 81%)}
 .top,.tools,.brand,nav,.mode,.row,.btn,.tool,.ink,.sticker,.address{display:flex;align-items:center}
-.top{height:78px;gap:24px}.brand{gap:10px;font-size:1.55rem;letter-spacing:.075em;white-space:nowrap;color:var(--ink)}.brand img{width:42px;height:42px}:root[data-theme=dark] .brand img{filter:brightness(1.2)}
+.top{height:78px;gap:24px}.brand{gap:10px;font-size:1.55rem;letter-spacing:.075em;white-space:nowrap;color:var(--ink)}.brand img{width:42px;height:42px}
 nav{justify-content:flex-end;gap:clamp(20px,3.2vw,52px);margin-left:auto;flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none;padding-block:11px;font-size:1.07rem}
 nav a,nav button{white-space:nowrap;position:relative;isolation:isolate;padding:3px 9px;color:var(--muted)}nav a:hover,nav button:hover,nav a[aria-current],nav button[aria-expanded=true]{color:var(--green)}.tool:hover,.btn:hover{transform:translateY(-2px)}
 nav a[aria-current],nav button[aria-expanded=true]{font-weight:650}nav a[aria-current]::after,nav button[aria-expanded=true]::after{content:'';position:absolute;bottom:3px;left:0;right:0;height:10px;background:color-mix(in srgb,var(--green) 23%,transparent);transform:rotate(-3deg);z-index:-1;clip-path:polygon(1% 8%,98% 0,94% 30%,100% 79%,70% 89%,72% 96%,2% 100%,5% 68%)}
