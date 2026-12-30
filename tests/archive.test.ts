@@ -23,6 +23,19 @@ describe('article archive',()=>{
     expect(years.every(group=>group.months.length===12)).toBe(true)
   })
 
+  it('keeps future publication years and omits years without published articles',()=>{
+    const years=archiveYears([
+      entry('docs/future.md','2027-03-02'),
+      entry('docs/current.md','2026-11-04'),
+      entry('docs/removed.md','2028-01-01','2028-01-01',true),
+      entry('trash/old--12345678-1234-1234-1234-123456789abc.md','2029-01-01'),
+      entry('docs/invalid.md','2030-13-01')
+    ])
+    expect(years.map(({year,count})=>[year,count])).toEqual([['2027',1],['2026',1]])
+    expect(years[0].months[2]).toBe(1)
+    expect(years[0].months.reduce((total,count)=>total+count,0)).toBe(1)
+  })
+
   it('returns an empty archive for no documents or invalid creation dates',()=>{
     expect(archiveYears([])).toEqual([])
     expect(archiveYears([

@@ -67,15 +67,16 @@ export const categories = () => !authorEntry
 export const pendingCategories = () => authorEntry ? [...categoryQueue] : []
 export const pendingCategoryOrder = () => authorEntry ? orderQueue : undefined
 
-export async function moveCategory(name:string,direction:-1|1) {
+function sortableCategories() {
   if(!authorEntry || !api()) throw new Error('请先在作者模式验证令牌。')
   if(orderQueue && orderQueue.status!=='draft') throw new Error('请先核对正在提交的分类排序。')
   if(categoryQueue.some(job=>!job.commit || job.action==='delete' && !job.applied)) {
     throw new Error('请先完成正在提交的分类增删任务。')
   }
-  const current=categories(),index=current.findIndex(item=>categoryKey(item)===categoryKey(name))
-  if(index<0 || index+direction<0 || index+direction>=current.length) throw new Error('分类已变化，请刷新后重试。')
-  const changed=[...current];[changed[index],changed[index+direction]]=[changed[index+direction],changed[index]]
+  return categories()
+}
+async function recordCategoryOrder(current:string[],changed:string[]) {
+  if(sameCategoryOrder(current,changed)) return
   const baseline=authorCategories(snapshot.categories??[])
   if(orderQueue && !orderQueue.attempted && sameCategoryOrder(changed,baseline)) {
     await store.dropCategoryOrder(orderQueue)
@@ -84,6 +85,24 @@ export async function moveCategory(name:string,direction:-1|1) {
     const unpublished=categoryQueue.filter(job=>job.action==='add' && job.commit).map(job=>job.name)
     orderQueue=await store.queueCategoryOrder(changed,baseline,orderQueue?.id,unpublished)
   }
+}
+export async function moveCategory(name:string,direction:-1|1) {
+  const current=sortableCategories(),index=current.findIndex(item=>categoryKey(item)===categoryKey(normalizeCategory(name)))
+  if(index<0 || index+direction<0 || index+direction>=current.length) throw new Error('分类已变化，请刷新后重试。')
+  const changed=[...current];[changed[index],changed[index+direction]]=[changed[index+direction],changed[index]]
+  await recordCategoryOrder(current,changed)
+}
+export async function moveCategoryBefore(name:string,before?:string) {
+  const current=sortableCategories(),sourceKey=categoryKey(normalizeCategory(name))
+  const targetKey=before===undefined ? undefined : categoryKey(normalizeCategory(before))
+  const index=current.findIndex(item=>categoryKey(item)===sourceKey)
+  if(index<0 || targetKey!==undefined && !current.some(item=>categoryKey(item)===targetKey)) {
+    throw new Error('分类已变化，请刷新后重试。')
+  }
+  if(sourceKey===targetKey) return
+  const changed=[...current],source=changed.splice(index,1)[0]
+  changed.splice(targetKey===undefined ? changed.length : changed.findIndex(item=>categoryKey(item)===targetKey),0,source)
+  await recordCategoryOrder(current,changed)
 }
 export async function saveCategoryOrder() {
   if(!authorEntry) throw new Error('请先在作者模式验证令牌。')

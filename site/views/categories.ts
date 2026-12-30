@@ -1,6 +1,6 @@
-import { ArrowDown, ArrowLeft, ArrowUp, Folder, Plus, Trash2 } from 'lucide'
+import { ArrowDown, ArrowLeft, ArrowUp, Folder, GripVertical, Plus, Trash2 } from 'lucide'
 import { api } from '../services/auth'
-import { articles, categories, createCategory, deleteCategory, discardCategoryOrder, imageResolver, moveCategory, pendingCategories, pendingCategoryOrder, saveCategoryOrder } from '../services/repository'
+import { articles, categories, createCategory, deleteCategory, discardCategoryOrder, imageResolver, moveCategory, moveCategoryBefore, pendingCategories, pendingCategoryOrder, saveCategoryOrder } from '../services/repository'
 import { search } from '../services/search'
 import { categoryKey, normalizeCategory } from '../shared/categories'
 import { button, el, icon, input, link, message, missing, toast, type Page } from '../components/ui'
@@ -16,6 +16,54 @@ export function categoryList():Page {
   const writer=Boolean(api())
   let field:HTMLInputElement|undefined, create:HTMLButtonElement|undefined, busy=false
   let leaseTimer:number|undefined
+  let drag:{pointerId:number;name:string;handle:HTMLButtonElement;startX:number;startY:number;active:boolean;target:string|null|undefined}|undefined
+  function stopDrag() {
+    const current=drag
+    if(!current)return
+    drag=undefined
+    window.removeEventListener('keydown',cancelDragOnEscape)
+    if(current.handle.hasPointerCapture(current.pointerId)) current.handle.releasePointerCapture(current.pointerId)
+    list.classList.remove('is-sorting')
+    list.querySelectorAll('.category-tile').forEach(tile=>tile.classList.remove('is-dragging','drop-before'))
+    const end=list.querySelector<HTMLElement>('.category-drop-end')
+    if(end) {end.hidden=true;end.classList.remove('is-target')}
+  }
+  function cancelDragOnEscape(event:KeyboardEvent) {
+    if(event.key==='Escape' && drag) {event.preventDefault();stopDrag()}
+  }
+  function updateDrag(event:PointerEvent) {
+    const current=drag
+    if(!current || event.pointerId!==current.pointerId)return
+    if(!current.active) {
+      if(Math.hypot(event.clientX-current.startX,event.clientY-current.startY)<6)return
+      current.active=true
+      list.classList.add('is-sorting')
+      current.handle.closest('.category-tile')?.classList.add('is-dragging')
+      const end=list.querySelector<HTMLElement>('.category-drop-end')
+      if(end)end.hidden=false
+    }
+    const hit=document.elementFromPoint(event.clientX,event.clientY)
+    const tile=hit?.closest<HTMLElement>('.category-tile')
+    current.target=tile && list.contains(tile) ? tile.dataset.categoryName :
+      hit?.closest('.category-drop-end') && list.contains(hit) ? null : undefined
+    list.querySelectorAll<HTMLElement>('.category-tile').forEach(item=>item.classList.toggle('drop-before',item.dataset.categoryName===current.target))
+    list.querySelector('.category-drop-end')?.classList.toggle('is-target',current.target===null)
+  }
+  function beginDrag(event:PointerEvent,name:string,handle:HTMLButtonElement) {
+    if(drag || handle.disabled || !event.isPrimary || event.button!==0)return
+    handle.focus({preventScroll:true})
+    event.preventDefault()
+    drag={pointerId:event.pointerId,name,handle,startX:event.clientX,startY:event.clientY,active:false,target:undefined}
+    handle.setPointerCapture(event.pointerId)
+    window.addEventListener('keydown',cancelDragOnEscape)
+  }
+  function endDrag(event:PointerEvent) {
+    if(!drag || event.pointerId!==drag.pointerId)return
+    updateDrag(event)
+    const {active,name,target}=drag
+    stopDrag()
+    if(active && target!==undefined)void reorderBefore(name,target)
+  }
   if(writer) {
     field=input('请输入分类名称，点击右侧创建');field.maxLength=60
     create=button('创建分类',()=>attempt(field!.value),'btn primary',Plus)
@@ -30,6 +78,7 @@ export function categoryList():Page {
   node.append(sorting,list,removals)
 
   function draw() {
+    stopDrag()
     if(leaseTimer!==undefined) clearTimeout(leaseTimer)
     leaseTimer=undefined
     const names=categories(), jobs=pendingCategories(), entries=articles(), order=pendingCategoryOrder()
@@ -65,7 +114,18 @@ export function categoryList():Page {
       const entry=link('',href,'category-entry')
       entry.append(el('strong','',name),el('small','muted',`${count} 篇文档`))
       const tile=el('div','sheet category-tile',el('div','row category-main',entry))
+      tile.dataset.categoryName=name
       if(writer) {
+        const handle=el('button','ink category-drag',icon(GripVertical,16),'拖动')
+        handle.type='button'
+        handle.setAttribute('aria-label',`拖动分类：${name}；键盘可使用上移和下移`)
+        handle.dataset.categoryKey=categoryKey(name)
+        handle.disabled=busy || pendingChange || names.length<2 || Boolean(order && order.status!=='draft')
+        handle.onpointerdown=event=>beginDrag(event,name,handle)
+        handle.onpointermove=updateDrag
+        handle.onpointerup=endDrag
+        handle.onpointercancel=stopDrag
+        handle.onlostpointercapture=stopDrag
         const up=button('上移',()=>reorder(name,-1),'ink category-move',ArrowUp)
         const down=button('下移',()=>reorder(name,1),'ink category-move',ArrowDown)
         up.setAttribute('aria-label',`上移分类：${name}`)
@@ -76,7 +136,7 @@ export function categoryList():Page {
         const remove=button('删除分类',()=>removeCategory(name),'ink category-delete',Trash2)
         remove.setAttribute('aria-label',`删除分类：${name}`)
         remove.disabled=busy || order?.status==='draft' || order?.status==='saving'
-        tile.append(el('div','row category-controls',up,down,remove))
+        tile.append(el('div','row category-controls',handle,up,down,remove))
       }
       if(job) {
         const status=el('div','row category-status',el('small','muted',job.commit?'已写入 GitHub · 等待部署':'待提交 · 仅本机可见'))
@@ -84,6 +144,11 @@ export function categoryList():Page {
         tile.append(status)
       }
       list.append(tile)
+    }
+    if(writer && names.length>1) {
+      const end=el('div','category-drop-end','放到分类末尾')
+      end.hidden=true
+      list.append(end)
     }
     if(writer) for(const job of jobs.filter(item=>item.action==='delete')) {
       const status=el('div','sheet row category-removal',
@@ -107,6 +172,16 @@ export function categoryList():Page {
       control.textContent===(direction===-1?'上移':'下移') && !control.disabled)
     const tile=controls.find(control=>control.dataset.categoryKey===categoryKey(name))?.closest('.category-tile')
     ;(target??tile?.querySelector<HTMLAnchorElement>('.category-entry'))?.focus({preventScroll:true})
+  }
+  async function reorderBefore(name:string,before:string|null) {
+    if(busy)return
+    busy=true;error.textContent='';draw()
+    try {await moveCategoryBefore(name,before??undefined)}
+    catch(e) {error.textContent=message(e)}
+    finally {busy=false;draw()}
+    const key=categoryKey(name)
+    const handle=[...list.querySelectorAll<HTMLButtonElement>('.category-drag')].find(item=>item.dataset.categoryKey===key)
+    ;(handle && !handle.disabled ? handle : handle?.closest('.category-tile')?.querySelector<HTMLAnchorElement>('.category-entry'))?.focus({preventScroll:true})
   }
   async function saveOrder() {
     if(busy)return
@@ -167,7 +242,7 @@ export function categoryList():Page {
     }
   }
   draw()
-  return {node,dispose:()=>{if(leaseTimer!==undefined)clearTimeout(leaseTimer)}}
+  return {node,dispose:()=>{stopDrag();if(leaseTimer!==undefined)clearTimeout(leaseTimer)}}
 }
 
 export function categoryDetail(name:string):Page {

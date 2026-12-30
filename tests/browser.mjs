@@ -199,6 +199,8 @@ const noNativeAutocomplete=async target=>assert.deepEqual(await target.locator('
 ),[],'All fields and forms must disable browser history suggestions')
 try {
   await readGo('#/');await page.waitForSelector('.home')
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'./favicon.svg')
+  assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'favicon.svg')
   assert.equal(await page.locator('.mode').innerText(),'当前为阅读模式')
   assert.equal(await page.locator('a[href="#/settings"], input[type=password]').count(),0)
   assert.doesNotMatch(await page.locator('.home .empty').innerText(),/令牌|设置|写作/)
@@ -306,6 +308,18 @@ try {
   assert.equal(await page.locator('.address').innerText(),'github.com/reader-fixture')
   assert.equal(await page.locator('.mode').innerText(),'当前为阅读模式')
   assert.equal(await page.locator('.brand img').getAttribute('src'),base+'notebook.svg')
+  assert.equal(await page.locator('link[rel="icon"]').getAttribute('href'),'../favicon.svg')
+  assert.equal(await page.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'favicon.svg')
+  const faviconPage=await browser.newPage()
+  await faviconPage.route('**/*',serve)
+  await faviconPage.emulateMedia({colorScheme:'light'})
+  await faviconPage.goto(base+'favicon.svg')
+  assert.equal(await faviconPage.evaluate(()=>getComputedStyle(document.documentElement).stroke),'rgb(73, 73, 55)')
+  await faviconPage.emulateMedia({colorScheme:'dark'})
+  await faviconPage.waitForFunction(()=>getComputedStyle(document.documentElement).stroke==='rgb(255, 255, 255)')
+  assert.equal(await faviconPage.locator('path').nth(3).evaluate(path=>getComputedStyle(path).fill),'rgb(88, 105, 87)',
+    'A darker page fill keeps the white favicon lines visible')
+  await faviconPage.close()
   assert.deepEqual(await page.locator('#bar nav').locator('a,button').allTextContents(),['搜索','首页','文档','分类','关于'])
   for(const width of [320,390,768,900,1150,1151,1280]) {
     await page.setViewportSize({width,height:850})
@@ -1069,6 +1083,36 @@ try {
   assert.equal(await page.locator('.feed h1').innerText(),'最近写的','Invalid archive links must show the normal home feed')
   assert.deepEqual(await page.locator('.archive-year').allTextContents(),['2026 年9 篇','2025 年1 篇'])
 
+  const yearLabels=['2027','2026','2025','2023','2022','2021','2019']
+  index.documents=[...yearLabels.map(year=>fixture(`archive-${year}`,`${year}-05-01`)),
+    {...fixture('archive-removed','2028-01-01'),deleted:true}]
+  for(const width of [1280,320]) {
+    await page.setViewportSize({width,height:850})
+    await readGo('#/');await page.reload();await page.locator('.archive-years').waitFor()
+    assert.deepEqual(await page.locator('.archive-year span').allTextContents(),yearLabels.map(year=>`${year} 年`),
+      'The newest nonempty year is first; missing and deleted years stay absent')
+    const bounds=await page.locator('.archive-years').evaluate(list=>{
+      const rows=[...list.querySelectorAll('.archive-year')],rect=list.getBoundingClientRect()
+      return {height:list.clientHeight,scrollHeight:list.scrollHeight,first:rows[0].getBoundingClientRect().top,
+        fifth:rows[4].getBoundingClientRect().bottom,sixth:rows[5].getBoundingClientRect().top,
+        top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right}
+    })
+    assert.ok(bounds.scrollHeight>bounds.height,`Archive must scroll at ${width}px`)
+    assert.ok(bounds.first>=bounds.top-.5&&bounds.fifth<=bounds.bottom+1&&bounds.sixth>=bounds.bottom-.5,
+      `Exactly five complete year rows are visible at ${width}px: ${JSON.stringify(bounds)}`)
+    await page.mouse.move((bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2)
+    await page.mouse.wheel(0,600)
+    await page.waitForFunction(()=>document.querySelector('.archive-years')?.scrollTop>0)
+    assert.ok(await page.locator('.archive-year').last().evaluate(row=>{
+      const list=row.closest('.archive-years').getBoundingClientRect(),box=row.getBoundingClientRect()
+      return box.top>=list.top-1&&box.bottom<=list.bottom+1
+    }),`Scrolling must reach the oldest year at ${width}px`)
+    await fit()
+  }
+  await page.getByRole('link',{name:'查看 2027 年各月文档，共 1 篇'}).click()
+  await page.waitForFunction(()=>location.hash==='#/?year=2027'&&document.querySelectorAll('.archive-month').length===12)
+  assert.equal(await page.locator('.archive-year').count(),0,'The selected-year view remains separate from the scrolling list')
+
   // A fresh context keeps the older publish/archive assertions independent of the deployed category fixture.
   const toolCategory='开发工具', writingCategory='写作', emptyCategory='空分类', newCategory='新建分类', queuedCategory='待办分类'
   const toolHash=`#/categories/${encodeURIComponent(toolCategory)}`
@@ -1341,12 +1385,15 @@ try {
   const filterOptions=target=>target.locator('select[aria-label="全部分类"]').evaluate(select=>
     [...select.options].slice(1).map(option=>option.value))
   await authorOrder.goto(authorBase+'#/categories');await assertCategoryOrder(authorOrder,originalOrder)
-  assert.equal(await authorOrder.locator('.category-move, .category-order button').count(),0,
+  assert.equal(await authorOrder.locator('link[rel="icon"]').getAttribute('href'),'../favicon.svg')
+  assert.equal(await authorOrder.locator('link[rel="icon"]').evaluate(icon=>icon.href),base+'favicon.svg')
+  assert.equal(await authorOrder.locator('.category-drag, .category-move, .category-order button').count(),0,
     'Unverified authors must not see reorder controls')
   await authorOrder.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
   await authorOrder.reload();await authorOrder.locator('.category-move').first().waitFor()
   await assertCategoryOrder(authorOrder,originalOrder)
   assert.equal(await authorOrder.locator('.category-move').count(),6)
+  assert.equal(await authorOrder.locator('.category-drag').count(),3)
   assert.equal(await authorOrder.getByRole('button',{name:`上移分类：${toolCategory}`}).isDisabled(),true)
   assert.equal(await authorOrder.getByRole('button',{name:`下移分类：${queuedCategory}`}).isDisabled(),true)
   assert.ok(await authorOrder.locator('.category-move').first().evaluate(button=>!button.closest('a')),
@@ -1354,10 +1401,61 @@ try {
   // A public entry remains read-only even when a PAT is present in the same-origin session storage.
   await readerOrder.addInitScript(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
   await readerOrder.goto(base+'#/categories');await assertCategoryOrder(readerOrder,originalOrder)
-  assert.equal(await readerOrder.locator('.category-move, .category-controls, .category-order button, .category-form, .category-delete').count(),0)
+  assert.equal(await readerOrder.locator('.category-drag, .category-move, .category-controls, .category-order button, .category-form, .category-delete').count(),0)
   assert.deepEqual(await readerOrder.evaluate(async()=> (await fetch('/notes/categories.json')).json()),originalManifest)
 
   const beforeOrderCommit=commit, beforeOrderUploads=uploads, beforeOrderWrites=categoryWrites.length
+  const dragHandle=name=>authorOrder.getByRole('button',{name:`拖动分类：${name}；键盘可使用上移和下移`})
+  const startDrag=async(name)=>{
+    const box=await dragHandle(name).boundingBox()
+    const x=box.x+box.width/2,y=box.y+box.height/2
+    await authorOrder.mouse.move(x,y);await authorOrder.mouse.down()
+    await authorOrder.mouse.move(x+12,y,{steps:3})
+    assert.ok(await authorOrder.locator('.category-drop-end').isVisible())
+  }
+  await startDrag(queuedCategory)
+  const firstTile=authorOrder.locator('.category-tile').first(),firstBox=await firstTile.boundingBox()
+  await authorOrder.mouse.move(firstBox.x+firstBox.width/2,firstBox.y+firstBox.height/2,{steps:8})
+  assert.ok(await firstTile.evaluate(tile=>tile.classList.contains('drop-before')),'The target shows its insertion point')
+  await authorOrder.mouse.up();await assertCategoryOrder(authorOrder,savedOrder)
+  assert.match(await authorOrder.locator('.category-order').innerText(),/排序待保存 · 仅本机预览/)
+  assert.ok(await dragHandle(queuedCategory).evaluate(handle=>handle===document.activeElement),'Focus returns to the dragged handle')
+  assert.equal(categoryWrites.length,beforeOrderWrites,'Dragging only updates the local draft')
+  await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
+  await startDrag(queuedCategory)
+  const endBox=await authorOrder.locator('.category-drop-end').boundingBox()
+  await authorOrder.mouse.move(endBox.x+endBox.width/2,endBox.y+endBox.height/2,{steps:8})
+  assert.ok(await authorOrder.locator('.category-drop-end').evaluate(end=>end.classList.contains('is-target')))
+  await authorOrder.mouse.up();await assertCategoryOrder(authorOrder,originalOrder)
+  assert.equal(await authorOrder.locator('.category-order').innerText(),'','Dropping back to baseline cancels the draft')
+  await startDrag(queuedCategory)
+  const cancelBox=await authorOrder.locator('.category-tile').first().boundingBox()
+  await authorOrder.mouse.move(cancelBox.x+cancelBox.width/2,cancelBox.y+cancelBox.height/2,{steps:8})
+  await authorOrder.keyboard.press('Escape');await authorOrder.mouse.up()
+  await assertCategoryOrder(authorOrder,originalOrder)
+  assert.equal(await authorOrder.locator('.category-order').innerText(),'','Escape cancels drag')
+  assert.equal(commit,beforeOrderCommit)
+
+  const touchOrder=await browser.newPage({viewport:{width:390,height:850},hasTouch:true,isMobile:true})
+  touchOrder.setDefaultTimeout(6500);touchOrder.on('pageerror',e=>errors.push(e.message))
+  await touchOrder.route('**/*',serve)
+  await touchOrder.addInitScript(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await touchOrder.goto(authorBase+'#/categories');await assertCategoryOrder(touchOrder,originalOrder)
+  const touchSource=await touchOrder.getByRole('button',{name:`拖动分类：${queuedCategory}；键盘可使用上移和下移`}).boundingBox()
+  const touchTarget=await touchOrder.locator('.category-tile').first().boundingBox()
+  const touch=await touchOrder.context().newCDPSession(touchOrder)
+  const touchPoint=(box)=>({x:box.x+box.width/2,y:box.y+box.height/2})
+  await touch.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[touchPoint(touchSource)]})
+  await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{...touchPoint(touchSource),x:touchPoint(touchSource).x+12}]})
+  await touch.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[touchPoint(touchTarget)]})
+  assert.ok(await touchOrder.locator('.category-tile').first().evaluate(tile=>tile.classList.contains('drop-before')))
+  await touch.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+  await assertCategoryOrder(touchOrder,savedOrder)
+  assert.match(await touchOrder.locator('.category-order').innerText(),/排序待保存 · 仅本机预览/)
+  assert.ok(await touchOrder.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Touch drag remains within 390px')
+  await touch.detach();await touchOrder.close()
+  assert.equal(uploads,beforeOrderUploads,'Category pointer gestures never import Markdown')
+
   const moveUp=authorOrder.getByRole('button',{name:`上移分类：${queuedCategory}`})
   await moveUp.click();await assertCategoryOrder(authorOrder,previewOrder)
   assert.match(await authorOrder.locator('.category-order').innerText(),/排序待保存 · 仅本机预览/)
@@ -1385,11 +1483,12 @@ try {
     assert.ok(await authorOrder.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Author reorder preview overflows at ${width}px`)
     assert.ok(await authorOrder.locator('.category-controls').first().evaluate(controls=>{
       const tile=controls.closest('.category-tile').getBoundingClientRect(),box=controls.getBoundingClientRect()
-      return box.left>=tile.left&&box.right<=tile.right
-    }),`Author reorder buttons escape their tile at ${width}px`)
+      const buttons=[...controls.querySelectorAll('button')].map(button=>button.getBoundingClientRect())
+      return box.left>=tile.left&&box.right<=tile.right&&buttons.every(item=>item.left>=tile.left&&item.right<=tile.right)
+    }),`Author drag handle or reorder buttons escape their tile at ${width}px`)
     await readerOrder.setViewportSize({width,height:850})
     assert.ok(await readerOrder.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Public categories overflow at ${width}px`)
-    assert.equal(await readerOrder.locator('.category-move, .category-controls').count(),0)
+    assert.equal(await readerOrder.locator('.category-drag, .category-move, .category-controls').count(),0)
   }
   await authorOrder.goto(authorBase+'#/docs');await authorOrder.locator('select[aria-label="全部分类"]').waitFor()
   assert.deepEqual(await filterOptions(authorOrder),savedOrder,'Author filter follows the local preview')
@@ -1413,16 +1512,16 @@ try {
   assert.deepEqual(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()),
     {...originalManifest,order:savedOrder})
   assert.equal(await authorOrder.locator('.category-order button').count(),0,'Saved order waits for deployment; Save cannot repeat')
-  assert.equal(await authorOrder.locator('.category-move:enabled').count(),0,'Saved order cannot be moved again')
+  assert.equal(await authorOrder.locator('.category-move:enabled, .category-drag:enabled').count(),0,'Saved order cannot be moved again')
   await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
   assert.match(await authorOrder.locator('.category-order').innerText(),/排序已写入 GitHub · 等待 Pages 部署并刷新/)
-  assert.equal(await authorOrder.locator('.category-move:enabled, .category-order button').count(),0)
+  assert.equal(await authorOrder.locator('.category-move:enabled, .category-drag:enabled, .category-order button').count(),0)
   await readerOrder.reload();await assertCategoryOrder(readerOrder,originalOrder)
   assert.deepEqual(await readerOrder.evaluate(async()=> (await fetch('/notes/categories.json')).json()),originalManifest,
     'GitHub PUT does not deploy the public Pages manifest')
   await readerOrder.goto(base+'#/docs');await readerOrder.locator('select[aria-label="全部分类"]').waitFor()
   assert.deepEqual(await filterOptions(readerOrder),originalOrder,'Public filters retain the deployed order')
-  assert.equal(await readerOrder.locator('.category-move, .category-order button').count(),0)
+  assert.equal(await readerOrder.locator('.category-drag, .category-move, .category-order button').count(),0)
 
   // Simulate Pages publishing the new index and manifest at the commit produced by Save.
   index.categories=[...savedOrder]
@@ -1431,7 +1530,7 @@ try {
   await readerOrder.goto(base+'#/categories');await readerOrder.reload();await assertCategoryOrder(readerOrder,savedOrder)
   assert.deepEqual(await readerOrder.evaluate(async()=> (await fetch('/notes/categories.json')).json()),
     {...originalManifest,order:savedOrder})
-  assert.equal(await readerOrder.locator('.category-move, .category-controls, .category-order button, .category-delete').count(),0)
+  assert.equal(await readerOrder.locator('.category-drag, .category-move, .category-controls, .category-order button, .category-delete').count(),0)
   await readerOrder.goto(base+'#/docs');await readerOrder.locator('select[aria-label="全部分类"]').waitFor()
   assert.deepEqual(await filterOptions(readerOrder),savedOrder,'Public filter follows the deployed order')
   await readerOrder.locator('select[aria-label="全部分类"]').selectOption(writingCategory)

@@ -24,7 +24,7 @@ vi.mock('../site/config', () => ({
 vi.mock('../site/services/auth', () => ({ api: () => state.client }))
 
 import { scope } from '../site/config'
-import { articles, categories, createCategory, deleteCategory, discardCategoryOrder, moveCategory, offline, pendingCategories, pendingCategoryOrder, saveCategoryOrder, sync } from '../site/services/repository'
+import { articles, categories, createCategory, deleteCategory, discardCategoryOrder, moveCategory, moveCategoryBefore, offline, pendingCategories, pendingCategoryOrder, saveCategoryOrder, sync } from '../site/services/repository'
 import { acceptSnapshot, beginCategoryOrder, categoryJobs, categoryOrder, confirmCategory, confirmCategoryOrder, dropCategoryOrder, failCategoryOrder, getCache, queueCategory, queueCategoryOrder } from '../site/services/storage'
 import { CategoryInUseError } from '../site/services/github'
 import { makeEntry } from '../site/shared/documents'
@@ -240,6 +240,50 @@ it('keeps an author reorder through refresh but exposes only the deployed order 
   await discardCategoryOrder()
   expect(pendingCategoryOrder()).toBeUndefined()
   expect(categories()).toEqual(['写作', '工具', '技术'])
+})
+
+it('inserts a dragged category before its target, restores the baseline, and saves one draft for readers', async () => {
+  const baseline=['A','B','C','D','E'],commit='c'.repeat(40)
+  const reorderCategories=vi.fn().mockResolvedValue({commit,order:['B','C','D','E','A']})
+  deployed={...empty,categories:baseline}
+  state.client={addCategory:vi.fn(),reorderCategories}
+  await sync()
+  await moveCategoryBefore('E','B')
+  expect(categories()).toEqual(['A','E','B','C','D'])
+  const first=pendingCategoryOrder()!
+  expect(first).toMatchObject({status:'draft',base:baseline,names:['A','E','B','C','D']})
+  await moveCategoryBefore('E','B')
+  await moveCategoryBefore('E','E')
+  expect(pendingCategoryOrder()).toEqual(first)
+  await expect(moveCategoryBefore('E','absent')).rejects.toThrow(/变化/)
+  expect(pendingCategoryOrder()).toEqual(first)
+  await moveCategoryBefore('E','A')
+  expect(categories()).toEqual(['E','A','B','C','D'])
+  await moveCategoryBefore('E')
+  expect(categories()).toEqual(baseline)
+  expect(pendingCategoryOrder()).toBeUndefined()
+  await moveCategoryBefore('A')
+  expect(categories()).toEqual(['B','C','D','E','A'])
+  await sync()
+  expect(categories()).toEqual(['B','C','D','E','A'])
+  state.author=false
+  await sync()
+  expect(categories()).toEqual(baseline)
+  await expect(moveCategoryBefore('B','A')).rejects.toThrow(/令牌/)
+  state.author=true
+  await sync()
+  await saveCategoryOrder()
+  expect(reorderCategories).toHaveBeenCalledExactlyOnceWith(['B','C','D','E','A'],baseline,[],[])
+  await expect(moveCategoryBefore('B','E')).rejects.toThrow(/核对/)
+  state.author=false
+  await sync()
+  expect(categories()).toEqual(baseline)
+  deployed={...empty,sourceCommit:commit,categories:['B','C','D','E','A']}
+  await sync()
+  expect(categories()).toEqual(['B','C','D','E','A'])
+  state.author=true
+  await sync()
+  expect(pendingCategoryOrder()).toBeUndefined()
 })
 
 it('removes an untouched order draft when its second move restores the starting order', async () => {
