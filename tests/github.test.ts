@@ -22,7 +22,7 @@ function mockFetch() {
 
 // A small Git database: Contents reads, recursive trees, blobs, commits, and non-forced ref writes.
 // In particular, changing HEAD during PATCH makes the attempted update non-fast-forward.
-function categoryRepo(categories: string[] | null, documents: Record<string, string> = {}) {
+function categoryRepo(categories: string[] | null | { categories: string[]; order?: string[]; [key: string]: unknown }, documents: Record<string, string> = {}) {
   const apiPath = '/repos/writer/my.notes'
   const blobs = new Map<string, Buffer>()
   const trees = new Map<string, Map<string, string>>()
@@ -35,17 +35,23 @@ function categoryRepo(categories: string[] | null, documents: Record<string, str
     return id
   }
   const files = new Map(Object.entries(documents).map(([path, text]) => [path, blob(text)]))
-  if (categories) files.set('categories.json', blob(JSON.stringify({ categories }) + '\n'))
+  if (categories) files.set('categories.json', blob(JSON.stringify(Array.isArray(categories) ? { categories } : categories) + '\n'))
   const initialTree = nextSha()
   trees.set(initialTree, files)
   let head = a
   commits.set(head, { tree: initialTree })
   const state: {
     request: ReturnType<typeof mockFetch>; onPatch?: (sha: string) => Response | 'lost' | 'lost-descendant' | undefined
+    onPut?: (data: { sha?: string; content: string }) => Response | 'lost' | undefined
     onBlob?: (sha: string) => Response | undefined
-    truncated: boolean; head: () => string; writeFixture: (path: string, text: string) => void
+    truncated: boolean; head: () => string; readManifest: () => Record<string, unknown> | null
+    writeFixture: (path: string, text: string) => void
   } = {
     request: mockFetch(), truncated: false, head: () => head,
+    readManifest() {
+      const id = trees.get(commits.get(head)!.tree)?.get('categories.json')
+      return id ? JSON.parse(blobs.get(id)!.toString()) : null
+    },
     writeFixture(path, text) {
       const updated = new Map(trees.get(commits.get(head)!.tree)!)
       updated.set(path, blob(text))
@@ -68,6 +74,26 @@ function categoryRepo(categories: string[] | null, documents: Record<string, str
       const at = searchParams.get('ref')!
       const id = trees.get(commits.get(at)?.tree || '')?.get('categories.json')
       return id ? file(id, blobs.get(id)!.toString()) : missing()
+    }
+    if (suffix === '/contents/categories.json' && method === 'PUT') {
+      const data = input()
+      if (data.branch !== repo.branch) throw new Error('Unexpected manifest branch')
+      const reply = state.onPut?.(data)
+      if (reply instanceof Response) return reply
+      const source = trees.get(commits.get(head)!.tree)!
+      if (data.sha !== source.get('categories.json')) {
+        return Response.json({ message: 'Manifest SHA changed' }, { status: 409 })
+      }
+      const updated = new Map(source)
+      const id = blob(Buffer.from(data.content, 'base64').toString('utf8'))
+      updated.set('categories.json', id)
+      const tree = nextSha()
+      trees.set(tree, updated)
+      const commit = nextSha()
+      commits.set(commit, { tree, parent: head })
+      head = commit
+      if (reply === 'lost') throw new Error('connection lost after PUT')
+      return Response.json({ commit: { sha: commit }, content: { sha: id } })
     }
     const commitRef = /^\/git\/commits\/([a-f0-9]{40})$/.exec(suffix)
     if (commitRef && method === 'GET') {
@@ -450,7 +476,7 @@ it.each([409, 422])('merges another author’s category after a %i conflict', as
     .map(([, options]) => JSON.parse(String(options?.body)))
   expect(writes.map(write => write.sha)).toEqual([b, d])
   expect(JSON.parse(Buffer.from(writes[1].content, 'base64').toString('utf8'))).toEqual({
-    categories: ['原有', '他人'].sort((left, right) => left.localeCompare(right, 'zh-CN')).concat('我新增的'),
+    categories: ['原有', '他人', '我新增的'],
   })
 })
 
@@ -463,6 +489,180 @@ it('recovers a lost category PUT response by reading the latest manifest without
     .mockResolvedValueOnce(file(d, '{"categories":["新增"]}'))
   expect(await client().addCategory('新增')).toEqual({ name: '新增', commit: c })
   expect(request.mock.calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(1)
+})
+
+it('preserves raw manifest names, order, and unknown fields across add and remove writes', async () => {
+  const fixture = categoryRepo({
+    categories: ['Zulu', '  Café  ', 'CAFÉ'], order: ['Café', 'Zulu', '过期'],
+    settings: { owner: 'writer' },
+  })
+  const api = client()
+  expect(await api.addCategory('café')).toEqual({ name: 'Café', commit: a })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(0)
+  const added = await api.addCategory('新类')
+  expect(added.commit).toBe(fixture.head())
+  expect(fixture.readManifest()).toEqual({
+    categories: ['Zulu', '  Café  ', 'CAFÉ', '新类'],
+    order: ['Café', 'Zulu', '过期'], settings: { owner: 'writer' },
+  })
+  const removed = await api.removeCategory(' CAFÉ ', 'docs/about.md', async () => {})
+  expect(removed).toEqual({ name: 'Café', commit: fixture.head() })
+  expect(fixture.readManifest()).toEqual({
+    categories: ['Zulu', '新类'], order: ['Zulu', '过期'], settings: { owner: 'writer' },
+  })
+  const treeWrite = writes(fixture.request, 'POST').find(([url]) => url === `${root}/git/trees`)!
+  expect(JSON.parse(String(treeWrite[1]?.body)).tree[0].content).toBe(
+    '{"categories":["Zulu","新类"],"order":["Zulu","过期"],"settings":{"owner":"writer"}}\n',
+  )
+})
+
+it('reorders by manifest SHA without changing raw categories or unrelated fields', async () => {
+  const fixture = categoryRepo({
+    categories: ['工具', '写作', '空分类'], order: ['工具', '写作', '空分类'],
+    unknown: { preserved: true },
+  })
+  const api = client()
+  const previous = await api.readCategories()
+  const result = await api.reorderCategories(['写作', '工具'], ['工具', '写作'])
+  expect(result).toEqual({ commit: fixture.head(), order: ['写作', '空分类', '工具'] })
+  expect(fixture.readManifest()).toEqual({
+    categories: ['工具', '写作', '空分类'], order: result.order, unknown: { preserved: true },
+  })
+  const write = JSON.parse(String(writes(fixture.request, 'PUT')[0][1]?.body))
+  expect(write).toMatchObject({ sha: previous.sha, branch: repo.branch, message: 'Reorder categories' })
+  expect(JSON.parse(Buffer.from(write.content, 'base64').toString('utf8'))).toEqual(fixture.readManifest())
+  expect(await api.reorderCategories(['写作', '工具'], ['工具', '写作']))
+    .toEqual({ commit: result.commit, order: ['写作', '空分类', '工具'] })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+})
+
+it('reorders a newly committed local category despite default collation placing it before deployed names', async () => {
+  const fixture = categoryRepo(['B', 'C', 'A'])
+  const result = await client().reorderCategories(['B', 'A', 'C'], ['B', 'C', 'A'], ['A'])
+  expect(result).toEqual({ commit: fixture.head(), order: ['B', 'A', 'C'] })
+  expect(fixture.readManifest()).toEqual({ categories: ['B', 'C', 'A'], order: ['B', 'A', 'C'] })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+})
+
+it.each(['already deleted', 'deleted during the conditional write'])(
+  'rejects an unpublished local category %s instead of silently omitting it', async timing => {
+    const fixture = categoryRepo(timing === 'already deleted' ? ['B', 'C'] : ['B', 'C', 'A'])
+    if (timing !== 'already deleted') {
+      fixture.onPut = () => {
+        fixture.onPut = undefined
+        fixture.writeFixture('categories.json', '{"categories":["B","C"]}\n')
+        return undefined
+      }
+    }
+    await expect(client().reorderCategories(['B', 'A', 'C'], ['B', 'C', 'A'], ['A']))
+      .rejects.toThrow(/分类|删除/)
+    expect(fixture.readManifest()).toEqual({ categories: ['B', 'C'] })
+    expect(writes(fixture.request, 'PUT')).toHaveLength(timing === 'already deleted' ? 0 : 1)
+  },
+)
+
+it('preserves an explicit document-only order anchor even when the client and raw manifest omit it', async () => {
+  const fixture = categoryRepo({ categories: ['A', 'B'], order: ['A', 'C', 'B'] })
+  const api = client()
+  const result = await api.reorderCategories(['B', 'A'], ['A', 'B'])
+  expect(result).toEqual({ commit: fixture.head(), order: ['B', 'A', 'C'] })
+  expect(fixture.readManifest()).toEqual({ categories: ['A', 'B'], order: ['B', 'A', 'C'] })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+  expect(await api.reorderCategories(['B', 'A'], ['A', 'B']))
+    .toEqual({ commit: result.commit, order: ['B', 'A', 'C'] })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+})
+
+it('persists the order of derived document categories without adding them to raw manifest names', async () => {
+  const fixture = categoryRepo({ categories: ['B', 'C'], order: ['B', 'C'] })
+  const result = await client().reorderCategories(['C', 'D', 'B'], ['B', 'C', 'D'], [], ['D'])
+  expect(result).toEqual({ commit: fixture.head(), order: ['C', 'D', 'B'] })
+  expect(fixture.readManifest()).toEqual({ categories: ['B', 'C'], order: ['C', 'D', 'B'] })
+})
+
+it('rebases a reorder after a concurrent add while retaining the new name at its anchor', async () => {
+  const fixture = categoryRepo({ categories: ['甲', '乙'], order: ['甲', '乙'], extra: 'keep' })
+  fixture.onPut = () => {
+    fixture.onPut = undefined
+    fixture.writeFixture('categories.json', JSON.stringify({
+      categories: ['甲', '乙', '新增'], order: ['甲', '乙', '新增'], extra: 'keep',
+    }) + '\n')
+    return undefined
+  }
+  const result = await client().reorderCategories(['乙', '甲'], ['甲', '乙'])
+  expect(result).toEqual({ commit: fixture.head(), order: ['乙', '新增', '甲'] })
+  expect(fixture.readManifest()).toEqual({ categories: ['甲', '乙', '新增'], order: result.order, extra: 'keep' })
+  const updates = writes(fixture.request, 'PUT').map(([, options]) => JSON.parse(String(options?.body)))
+  expect(updates).toHaveLength(2)
+  expect(updates[0].sha).not.toBe(updates[1].sha)
+})
+
+it('rebases a reorder past a concurrent category deletion without putting the deleted name back', async () => {
+  const fixture = categoryRepo({ categories: ['甲', '乙', '丙'], order: ['甲', '乙', '丙'], note: 'keep' })
+  fixture.onPut = () => {
+    fixture.onPut = undefined
+    fixture.writeFixture('categories.json', '{"categories":["甲","丙"],"order":["甲","丙"],"note":"keep"}\n')
+    return undefined
+  }
+  const result = await client().reorderCategories(['乙', '甲', '丙'], ['甲', '乙', '丙'])
+  expect(result).toEqual({ commit: fixture.head(), order: ['甲', '丙'] })
+  expect(fixture.readManifest()).toEqual({ categories: ['甲', '丙'], order: ['甲', '丙'], note: 'keep' })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+})
+
+it('rejects a concurrent conflicting reorder rather than overwriting it', async () => {
+  const fixture = categoryRepo({ categories: ['甲', '乙', '丙'], order: ['甲', '乙', '丙'] })
+  fixture.onPut = () => {
+    fixture.onPut = undefined
+    fixture.writeFixture('categories.json', '{"categories":["甲","乙","丙"],"order":["甲","丙","乙"]}\n')
+    return undefined
+  }
+  await expect(client().reorderCategories(['乙', '甲', '丙'], ['甲', '乙', '丙']))
+    .rejects.toThrow(/排序已变化/)
+  expect(fixture.readManifest()?.order).toEqual(['甲', '丙', '乙'])
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+})
+
+it('recovers an uncertain reorder response by reading the written order without duplicating the write', async () => {
+  const fixture = categoryRepo({ categories: ['甲', '乙'], order: ['甲', '乙'] })
+  fixture.onPut = () => { fixture.onPut = undefined; return 'lost' }
+  expect(await client().reorderCategories(['乙', '甲'], ['甲', '乙']))
+    .toEqual({ commit: fixture.head(), order: ['乙', '甲'] })
+  expect(writes(fixture.request, 'PUT')).toHaveLength(1)
+  expect(fixture.readManifest()?.categories).toEqual(['甲', '乙'])
+})
+
+it('rechecks the latest manifest and order after a competing change during deletion', async () => {
+  const fixture = categoryRepo({ categories: ['甲', '乙', '丙'], order: ['甲', '乙', '丙'], note: 'keep' })
+  fixture.onPatch = () => {
+    fixture.onPatch = undefined
+    fixture.writeFixture('categories.json', '{"categories":["甲","乙","丙"],"order":["丙","乙","甲"],"note":"keep"}\n')
+    return undefined
+  }
+  const checkpoint = vi.fn(async () => {})
+  const result = await client().removeCategory('乙', 'docs/about.md', checkpoint)
+  expect(result.commit).toBe(fixture.head())
+  expect(fixture.readManifest()).toEqual({ categories: ['甲', '丙'], order: ['丙', '甲'], note: 'keep' })
+  expect(checkpoint).toHaveBeenCalledTimes(2)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(2)
+})
+
+it('refuses malformed manifest order and invalid reorder baselines before writing', async () => {
+  const request = mockFetch()
+  const api = client()
+  for (const [names, baseline] of [
+    [['甲', '甲'], ['甲', '乙']], [['甲'], ['甲', '乙']], [['bad/name'], ['甲']], [['甲', '乙'], ['乙', '丙']],
+  ]) {
+    await expect(api.reorderCategories(names, baseline)).rejects.toThrow()
+  }
+  expect(request).not.toHaveBeenCalled()
+  const fixture = categoryRepo({ categories: ['甲'], order: ['bad/name'] })
+  await expect(client().readCategories()).rejects.toThrow(/分类名称/)
+  await expect(client().addCategory('乙')).rejects.toThrow(/分类名称/)
+  await expect(client().reorderCategories(['甲'], ['甲'])).rejects.toThrow(/分类名称/)
+  await expect(client().removeCategory('甲', 'docs/about.md', async () => {})).rejects.toThrow(/分类名称/)
+  expect(writes(fixture.request, 'PUT')).toHaveLength(0)
+  expect(writes(fixture.request, 'POST')).toHaveLength(0)
 })
 
 const markdown = (category: string, deleted = false) =>

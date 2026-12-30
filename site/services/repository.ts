@@ -1,5 +1,5 @@
-import type { Snapshot, Entry, Draft, Delta, Attachment, CategoryJob } from '../types'
-import { categoryKey, categoryNames, normalizeCategory } from '../shared/categories'
+import type { Snapshot, Entry, Draft, Delta, Attachment, CategoryJob, CategoryOrderJob } from '../types'
+import { categoryKey, categoryNames, normalizeCategory, orderedCategories, sameCategoryOrder } from '../shared/categories'
 import { makeEntry,patchPinnedMarkdown } from '../shared/documents'
 import { documentPath } from '../shared/paths'
 import { authorEntry,config,github,ready,url } from '../config'
@@ -50,19 +50,67 @@ let snapshot = empty
 let list = new Map<string,Entry>()
 let overlays:Delta[] = []
 let categoryQueue:CategoryJob[] = []
+let orderQueue:CategoryOrderJob|undefined
 export let offline = false
 export const articles = (deleted=false) => [...list.values()].filter(e=>e.path!==config.aboutPath && Boolean(e.deleted)===deleted)
   .sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || Date.parse(b.updated)-Date.parse(a.updated) || a.path.localeCompare(b.path))
-export const categories = () => {
+function authorCategories(order:string[]) {
   const entries=articles().map(e=>e.category)
-  if(!authorEntry) return categoryNames(snapshot.categories??[],entries)
   const deleted=new Set(categoryQueue.filter(job=>job.action==='delete').map(job=>categoryKey(job.name)))
   const used=new Set(entries.map(categoryKey))
-  return categoryNames(snapshot.categories??[],entries,categoryQueue.filter(job=>job.action!=='delete').map(job=>job.name))
-    .filter(name=>!deleted.has(categoryKey(name))||used.has(categoryKey(name)))
+  const names=orderedCategories(order,snapshot.categories??[],entries,categoryQueue.filter(job=>job.action!=='delete').map(job=>job.name))
+  return names.filter(name=>!deleted.has(categoryKey(name))||used.has(categoryKey(name)))
 }
+export const categories = () => !authorEntry
+  ? orderedCategories(snapshot.categories??[],snapshot.categories??[],articles().map(e=>e.category))
+  : authorCategories(orderQueue?.status==='conflict' ? snapshot.categories??[] : orderQueue?.names??snapshot.categories??[])
 export const pendingCategories = () => authorEntry ? [...categoryQueue] : []
+export const pendingCategoryOrder = () => authorEntry ? orderQueue : undefined
+
+export async function moveCategory(name:string,direction:-1|1) {
+  if(!authorEntry || !api()) throw new Error('请先在作者模式验证令牌。')
+  if(orderQueue && orderQueue.status!=='draft') throw new Error('请先核对正在提交的分类排序。')
+  if(categoryQueue.some(job=>!job.commit || job.action==='delete' && !job.applied)) {
+    throw new Error('请先完成正在提交的分类增删任务。')
+  }
+  const current=categories(),index=current.findIndex(item=>categoryKey(item)===categoryKey(name))
+  if(index<0 || index+direction<0 || index+direction>=current.length) throw new Error('分类已变化，请刷新后重试。')
+  const changed=[...current];[changed[index],changed[index+direction]]=[changed[index+direction],changed[index]]
+  const baseline=authorCategories(snapshot.categories??[])
+  if(orderQueue && !orderQueue.attempted && sameCategoryOrder(changed,baseline)) {
+    await store.dropCategoryOrder(orderQueue)
+    orderQueue=undefined
+  } else {
+    const unpublished=categoryQueue.filter(job=>job.action==='add' && job.commit).map(job=>job.name)
+    orderQueue=await store.queueCategoryOrder(changed,baseline,orderQueue?.id,unpublished)
+  }
+}
+export async function saveCategoryOrder() {
+  if(!authorEntry) throw new Error('请先在作者模式验证令牌。')
+  const client=api()
+  if(!client) throw new Error('分类排序保存在本机，请先恢复令牌后重试。')
+  const job=orderQueue
+  if(!job) throw new Error('没有待保存的分类排序。')
+  const saving=await store.beginCategoryOrder(job)
+  orderQueue=saving
+  try {
+    const result=await client.reorderCategories(saving.names,saving.base,saving.unpublished??[],articles().map(entry=>entry.category))
+    if(!await store.confirmCategoryOrder(saving,result.commit)) throw new Error('分类排序已在别处更新，请刷新核对。')
+  } catch(error) {
+    await store.failCategoryOrder(saving)
+    throw error
+  } finally {
+    orderQueue=await store.categoryOrder()
+  }
+}
+export async function discardCategoryOrder() {
+  if(!authorEntry || !orderQueue) throw new Error('没有待处理的分类排序。')
+  await store.dropCategoryOrder(orderQueue)
+  orderQueue=await store.categoryOrder()
+}
+
 export async function createCategory(name:string) {
+  if(orderQueue?.status==='draft' || orderQueue?.status==='saving') throw new Error('请先保存或放弃分类排序。')
   const job=await store.queueCategory(name)
   categoryQueue=await store.categoryJobs()
   const client=api()
@@ -76,6 +124,7 @@ export async function createCategory(name:string) {
   return result.name
 }
 export async function deleteCategory(name:string) {
+  if(orderQueue?.status==='draft' || orderQueue?.status==='saving') throw new Error('请先保存或放弃分类排序。')
   const value=normalizeCategory(name)
   if(articles().some(entry=>categoryKey(entry.category)===categoryKey(value))) {
     throw new CategoryInUseError()
@@ -152,7 +201,9 @@ export async function sync() {
   list = result.entries
   overlays = result.active
   const jobs = authorEntry ? await store.categoryJobs().catch(()=>[]) : []
+  const orderJob = authorEntry ? await store.categoryOrder().catch(()=>undefined) : undefined
   const retiredCategories:CategoryJob[] = []
+  let orderResult:{job:CategoryOrderJob;status:'retired'|'conflict'}|undefined
   if (fresh) {
     const deployed = new Set(categoryNames(snapshot.categories??[],snapshot.documents.filter(entry=>!entry.deleted && entry.path!==config.aboutPath)
       .map(entry=>entry.category)).map(categoryKey))
@@ -164,13 +215,24 @@ export async function sync() {
         retiredCategories.push(job)
       }
     }
+    if (orderJob?.status==='committed' && orderJob.commit && snapshot.sourceCommit &&
+        (orderJob.commit===snapshot.sourceCommit || await included!(orderJob.commit,snapshot.sourceCommit).catch(()=>false))) {
+      const expected=new Set(orderJob.names.map(categoryKey))
+      const deployed=(snapshot.categories??categoryNames(snapshot.documents.filter(entry=>!entry.deleted && entry.path!==config.aboutPath)
+        .map(entry=>entry.category))).filter(name=>expected.has(categoryKey(name)))
+      const actual=new Set(deployed.map(categoryKey))
+      orderResult={job:orderJob,status:sameCategoryOrder(orderJob.names.filter(name=>actual.has(categoryKey(name))),deployed)
+        ? 'retired' : 'conflict'}
+    }
   }
   categoryQueue = jobs.filter(job=>!retiredCategories.includes(job))
+  orderQueue=orderJob
   if (authorEntry) {
     const pending = await store.drafts().catch(()=>[])
     for (const draft of pending) if (draft.move?.commit) list.delete(draft.move.source)
-    if (fresh) await store.acceptSnapshot(snapshot,result.retired,checked?.sourceCommit,retiredCategories).catch(()=>{offline=true})
+    if (fresh) await store.acceptSnapshot(snapshot,result.retired,checked?.sourceCommit,retiredCategories,orderResult).catch(()=>{offline=true})
     categoryQueue=await store.categoryJobs().catch(()=>categoryQueue)
+    orderQueue=await store.categoryOrder().catch(()=>orderQueue)
     if (client) {
       for (const branch of await store.pendingCleanup().catch(()=>[])) {
         try { await client.removeStage(branch); await store.dropCleanup(branch) } catch { /* Retry next sync. */ }

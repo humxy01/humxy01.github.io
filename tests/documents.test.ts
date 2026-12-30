@@ -190,3 +190,49 @@ it('builds copied templates and about separately without replacing Vite output',
     rmSync(cwd, { recursive: true, force: true })
   }
 }, 15000)
+
+it('builds Chinese-default and explicit category order from live documents, rejecting invalid manifests', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'notes-category-order-'))
+  const build = (): Snapshot => {
+    execFileSync(process.execPath, [createRequire(import.meta.url).resolve('tsx/cli'), resolve('scripts/build-index.ts'), '--dev'],
+      { cwd, env: { ...process.env, BUILD_SOURCE_COMMIT: 'category-test' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    return JSON.parse(readFileSync(join(cwd, '.dev-public/index.json'), 'utf8'))
+  }
+  const note = (category: string, deleted = false) =>
+    `---\ncategory: ${category}\ndeleted: ${deleted}\n---\n正文`
+  try {
+    writeFileSync(join(cwd, 'site.config.json'), JSON.stringify({ aboutPath: 'docs/about.md' }))
+    mkdirSync(join(cwd, 'docs'))
+    mkdirSync(join(cwd, 'trash'))
+    writeFileSync(join(cwd, 'docs/about.md'), note('站务'))
+    writeFileSync(join(cwd, 'docs/first.md'), note('写作'))
+    writeFileSync(join(cwd, 'docs/second.md'), note('技术'))
+    writeFileSync(join(cwd, 'docs/third.md'), note('工具'))
+    writeFileSync(join(cwd, 'docs/deleted.md'), note('已删除', true))
+    writeFileSync(join(cwd, archivedPaths[0]), note('归档'))
+    expect(build().categories).toEqual(['工具', '技术', '写作'])
+
+    const manifest = join(cwd, 'categories.json')
+    writeFileSync(manifest, JSON.stringify({ categories: ['空分类', '写作', ' 写作 '], note: 'retain' }))
+    expect(build().categories).toEqual(['工具', '技术', '空分类', '写作'])
+    writeFileSync(manifest, JSON.stringify({ categories: ['空分类', '写作'],
+      order: ['写作', '空分类', '过期', '技术', '写作'] }))
+    const snapshot = build()
+    expect(snapshot.sourceCommit).toBe('category-test')
+    expect(snapshot.categories).toEqual(['写作', '空分类', '技术', '工具'])
+    expect(snapshot.categories).not.toContain('站务')
+    expect(snapshot.categories).not.toContain('已删除')
+    expect(snapshot.categories).not.toContain('归档')
+    expect(snapshot.categories).not.toContain('过期')
+
+    for (const invalid of [{ categories: 'not a list' }, { categories: [], order: ['bad/name'] },
+      { categories: [], order: false }, { categories: [null] }]) {
+      writeFileSync(manifest, JSON.stringify(invalid))
+      expect(build).toThrow()
+    }
+    writeFileSync(manifest, '{ invalid json')
+    expect(build).toThrow()
+  } finally {
+    rmSync(cwd, { recursive: true, force: true })
+  }
+}, 20000)

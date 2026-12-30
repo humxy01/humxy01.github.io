@@ -30,7 +30,7 @@ let commit=hash('before'), uploads=0, rejectCategoryWrite=false, rejectPinWrite=
 const initialTree=hash('initial tree')
 const blobs=new Map(), trees=new Map([[initialTree,new Map()]]), commits=new Map([[commit,{tree:initialTree,parents:[]}]])
 const stageRefs=new Map()
-const pagesDocs=new Map(), treeWrites=[], commitWrites=[], refWrites=[]
+const pagesDocs=new Map(), categoryWrites=[], treeWrites=[], commitWrites=[], refWrites=[]
 const blobSha=bytes=>hash(Buffer.concat([Buffer.from(`blob ${bytes.length}\0`),bytes]))
 const currentFiles=()=>trees.get(commits.get(commit).tree)
 const writeFixture=(file,text)=>{
@@ -53,7 +53,7 @@ const serve=async r=>{
     const relative=path.slice('/notes/'.length)
     const file=relative ? relative.endsWith('/') ? relative+'index.html' : relative : 'index.html'
     if(file==='index.json')return r.fulfill({json:index})
-    // Pages stays at its pre-move deployment; only IndexedDB can supply the new archive before redeploy.
+    // Pages stays at its last simulated deployment; GitHub writes alone do not update its snapshot or category manifest.
     if(pagesDocs.has(file))return r.fulfill({body:pagesDocs.get(file),contentType:types[file.split('.').at(-1)]})
     if(file.startsWith('trash/'))return r.fulfill({status:404})
     return r.fulfill({path:'dist/'+file,contentType:types[file.split('.').at(-1)]})
@@ -107,18 +107,21 @@ const serve=async r=>{
       writeFixture(file,pagesDocs.get(file).replace('正文','远端同时修改的正文'))
       return r.fulfill({status:409,contentType:'application/json',body:'{"message":"Conflict"}'})
     }
-    const {content,sha,branch}=req.postDataJSON()
+    const {content,sha,branch,message}=req.postDataJSON()
     assert.ok(branch==='main'||stageRefs.has(branch))
     const parent=branch==='main'?commit:stageRefs.get(branch)
     const files=new Map(trees.get(commits.get(parent).tree))
     assert.equal(sha,files.get(file))
     const bytes=Buffer.from(content,'base64'), blob=blobSha(bytes)
+    if(file==='categories.json') categoryWrites.push({branch,sha,message,body:bytes.toString()})
     blobs.set(blob,bytes);files.set(file,blob)
     const tree=hash(JSON.stringify([...files]));trees.set(tree,files)
     const next=hash(`${parent}:${tree}:${uploads++}`)
     commits.set(next,{tree,parents:[parent]})
-    if(branch==='main') {commit=next;pagesDocs.set(file,bytes.toString())}
-    else stageRefs.set(branch,next)
+    if(branch==='main') {
+      commit=next
+      if(file!=='categories.json') pagesDocs.set(file,bytes.toString()) // A category PUT is not a Pages deployment.
+    } else stageRefs.set(branch,next)
     return r.fulfill({json:{commit:{sha:next},content:{sha:blob}}})
   }
   const gitCommit='/repos/reader-fixture/notes/git/commits/'
@@ -1315,6 +1318,150 @@ try {
   assert.match(blobs.get(currentFiles().get(aboutPath)).toString(),/更新的关于页/)
   await categoryPage.close()
 
+  // GitHub receives an ordered manifest immediately; the public Pages index and manifest stay unchanged until deployment.
+  const originalOrder=[toolCategory,writingCategory,queuedCategory]
+  const previewOrder=[toolCategory,queuedCategory,writingCategory]
+  const savedOrder=[queuedCategory,toolCategory,writingCategory]
+  const originalManifest={categories:originalOrder,order:originalOrder,extra:{keep:'unchanged'}}
+  const manifestSha=writeFixture('categories.json',JSON.stringify(originalManifest)+'\n')
+  index.documents=categoryDocs.slice(0,2)
+  index.categories=[...originalOrder]
+  index.sourceCommit=commit
+  const authorOrder=await browser.newPage({viewport:{width:1280,height:850}})
+  const readerOrder=await browser.newPage({viewport:{width:1280,height:850}})
+  for(const target of [authorOrder,readerOrder]) {
+    target.setDefaultTimeout(6500);target.on('pageerror',e=>errors.push(e.message))
+    await target.route('**/*',serve)
+  }
+  const assertCategoryOrder=async(target,expected)=>{
+    await target.waitForFunction(names=>JSON.stringify([...document.querySelectorAll('.category-entry strong')]
+      .map(node=>node.textContent))===JSON.stringify(names),expected)
+    assert.deepEqual(await target.locator('.category-entry strong').allTextContents(),expected)
+  }
+  const filterOptions=target=>target.locator('select[aria-label="全部分类"]').evaluate(select=>
+    [...select.options].slice(1).map(option=>option.value))
+  await authorOrder.goto(authorBase+'#/categories');await assertCategoryOrder(authorOrder,originalOrder)
+  assert.equal(await authorOrder.locator('.category-move, .category-order button').count(),0,
+    'Unverified authors must not see reorder controls')
+  await authorOrder.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await authorOrder.reload();await authorOrder.locator('.category-move').first().waitFor()
+  await assertCategoryOrder(authorOrder,originalOrder)
+  assert.equal(await authorOrder.locator('.category-move').count(),6)
+  assert.equal(await authorOrder.getByRole('button',{name:`上移分类：${toolCategory}`}).isDisabled(),true)
+  assert.equal(await authorOrder.getByRole('button',{name:`下移分类：${queuedCategory}`}).isDisabled(),true)
+  assert.ok(await authorOrder.locator('.category-move').first().evaluate(button=>!button.closest('a')),
+    'Moving a category must not follow its card link')
+  // A public entry remains read-only even when a PAT is present in the same-origin session storage.
+  await readerOrder.addInitScript(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await readerOrder.goto(base+'#/categories');await assertCategoryOrder(readerOrder,originalOrder)
+  assert.equal(await readerOrder.locator('.category-move, .category-controls, .category-order button, .category-form, .category-delete').count(),0)
+  assert.deepEqual(await readerOrder.evaluate(async()=> (await fetch('/notes/categories.json')).json()),originalManifest)
+
+  const beforeOrderCommit=commit, beforeOrderUploads=uploads, beforeOrderWrites=categoryWrites.length
+  const moveUp=authorOrder.getByRole('button',{name:`上移分类：${queuedCategory}`})
+  await moveUp.click();await assertCategoryOrder(authorOrder,previewOrder)
+  assert.match(await authorOrder.locator('.category-order').innerText(),/排序待保存 · 仅本机预览/)
+  assert.equal(await authorOrder.getByRole('button',{name:'保存排序'}).count(),1)
+  assert.ok(await authorOrder.getByRole('button',{name:`上移分类：${queuedCategory}`}).evaluate(button=>button===document.activeElement),
+    'Focus follows the moved category')
+  assert.equal(await authorOrder.getByRole('button',{name:`删除分类：${toolCategory}`}).isDisabled(),true)
+  assert.equal(commit,beforeOrderCommit,'Preview must not write to GitHub')
+  assert.equal(categoryWrites.length,beforeOrderWrites)
+  await authorOrder.reload();await assertCategoryOrder(authorOrder,previewOrder)
+  assert.match(await authorOrder.locator('.category-order').innerText(),/仅本机预览/)
+  await authorOrder.getByRole('button',{name:`下移分类：${queuedCategory}`}).click()
+  await assertCategoryOrder(authorOrder,originalOrder)
+  assert.equal(await authorOrder.locator('.category-order').innerText(),'','Returning to the original order cancels the unsaved draft')
+  assert.equal(categoryWrites.length,beforeOrderWrites)
+  await authorOrder.getByRole('button',{name:`上移分类：${queuedCategory}`}).click()
+  await assertCategoryOrder(authorOrder,previewOrder)
+  await authorOrder.getByRole('button',{name:`下移分类：${toolCategory}`}).click()
+  await assertCategoryOrder(authorOrder,savedOrder)
+  assert.ok(await authorOrder.getByRole('button',{name:`下移分类：${toolCategory}`}).evaluate(button=>button===document.activeElement))
+  await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
+  await readerOrder.reload();await assertCategoryOrder(readerOrder,originalOrder)
+  for(const width of [320,390]) {
+    await authorOrder.setViewportSize({width,height:850})
+    assert.ok(await authorOrder.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Author reorder preview overflows at ${width}px`)
+    assert.ok(await authorOrder.locator('.category-controls').first().evaluate(controls=>{
+      const tile=controls.closest('.category-tile').getBoundingClientRect(),box=controls.getBoundingClientRect()
+      return box.left>=tile.left&&box.right<=tile.right
+    }),`Author reorder buttons escape their tile at ${width}px`)
+    await readerOrder.setViewportSize({width,height:850})
+    assert.ok(await readerOrder.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`Public categories overflow at ${width}px`)
+    assert.equal(await readerOrder.locator('.category-move, .category-controls').count(),0)
+  }
+  await authorOrder.goto(authorBase+'#/docs');await authorOrder.locator('select[aria-label="全部分类"]').waitFor()
+  assert.deepEqual(await filterOptions(authorOrder),savedOrder,'Author filter follows the local preview')
+  await authorOrder.locator('select[aria-label="全部分类"]').selectOption(toolCategory)
+  assert.deepEqual(await authorOrder.locator('.results .card h2').allTextContents(),['Git 分类示例'])
+  await authorOrder.goto(authorBase+`#/new?category=${encodeURIComponent(queuedCategory)}`)
+  await authorOrder.locator('.editor .category-field select').waitFor()
+  assert.deepEqual(await authorOrder.locator('.editor .category-field select').evaluate(select=>
+    [...select.options].slice(1).map(option=>option.value)),savedOrder,'Editor options follow the local preview')
+  assert.equal(await authorOrder.locator('.editor .category-field select').inputValue(),queuedCategory)
+
+  await authorOrder.goto(authorBase+'#/categories');await assertCategoryOrder(authorOrder,savedOrder)
+  await authorOrder.getByRole('button',{name:'保存排序'}).click()
+  await authorOrder.waitForFunction(()=>document.querySelector('.category-order')?.textContent.includes('等待 Pages 部署并刷新'))
+  assert.equal(categoryWrites.length,beforeOrderWrites+1,'Saving the preview must issue exactly one categories.json PUT')
+  assert.equal(uploads,beforeOrderUploads+1)
+  assert.notEqual(commit,beforeOrderCommit)
+  assert.deepEqual(categoryWrites.at(-1),{branch:'main',sha:manifestSha,message:'Reorder categories',
+    body:JSON.stringify({...originalManifest,order:savedOrder})+'\n'},
+  'The single Contents PUT must condition on the previous blob SHA and preserve unrelated manifest fields')
+  assert.deepEqual(JSON.parse(blobs.get(currentFiles().get('categories.json')).toString()),
+    {...originalManifest,order:savedOrder})
+  assert.equal(await authorOrder.locator('.category-order button').count(),0,'Saved order waits for deployment; Save cannot repeat')
+  assert.equal(await authorOrder.locator('.category-move:enabled').count(),0,'Saved order cannot be moved again')
+  await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
+  assert.match(await authorOrder.locator('.category-order').innerText(),/排序已写入 GitHub · 等待 Pages 部署并刷新/)
+  assert.equal(await authorOrder.locator('.category-move:enabled, .category-order button').count(),0)
+  await readerOrder.reload();await assertCategoryOrder(readerOrder,originalOrder)
+  assert.deepEqual(await readerOrder.evaluate(async()=> (await fetch('/notes/categories.json')).json()),originalManifest,
+    'GitHub PUT does not deploy the public Pages manifest')
+  await readerOrder.goto(base+'#/docs');await readerOrder.locator('select[aria-label="全部分类"]').waitFor()
+  assert.deepEqual(await filterOptions(readerOrder),originalOrder,'Public filters retain the deployed order')
+  assert.equal(await readerOrder.locator('.category-move, .category-order button').count(),0)
+
+  // Simulate Pages publishing the new index and manifest at the commit produced by Save.
+  index.categories=[...savedOrder]
+  index.sourceCommit=commit
+  pagesDocs.set('categories.json',blobs.get(currentFiles().get('categories.json')).toString())
+  await readerOrder.goto(base+'#/categories');await readerOrder.reload();await assertCategoryOrder(readerOrder,savedOrder)
+  assert.deepEqual(await readerOrder.evaluate(async()=> (await fetch('/notes/categories.json')).json()),
+    {...originalManifest,order:savedOrder})
+  assert.equal(await readerOrder.locator('.category-move, .category-controls, .category-order button, .category-delete').count(),0)
+  await readerOrder.goto(base+'#/docs');await readerOrder.locator('select[aria-label="全部分类"]').waitFor()
+  assert.deepEqual(await filterOptions(readerOrder),savedOrder,'Public filter follows the deployed order')
+  await readerOrder.locator('select[aria-label="全部分类"]').selectOption(writingCategory)
+  assert.deepEqual(await readerOrder.locator('.results .card h2').allTextContents(),['写作清单'])
+  await authorOrder.goto(authorBase+'#/categories');await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
+  assert.equal(await authorOrder.locator('.category-order').innerText(),'','Deployed order clears the local waiting state')
+  assert.equal(await authorOrder.getByRole('button',{name:`上移分类：${toolCategory}`}).isEnabled(),true)
+  assert.equal(categoryWrites.length,beforeOrderWrites+1,'Reload and deployment must not retry Save')
+
+  // A lost tab while saving leaves a lease, not a permanent lock on the author controls.
+  await authorOrder.evaluate(async ([scope,names])=>new Promise((resolve,reject)=>{
+    const request=indexedDB.open(scope)
+    request.onerror=()=>reject(request.error)
+    request.onsuccess=()=>{
+      const db=request.result,tx=db.transaction('categoryOrder','readwrite')
+      tx.objectStore('categoryOrder').put({id:crypto.randomUUID(),base:names,names,
+        status:'saving',started:Date.now()-46000,attempted:true},'current')
+      tx.oncomplete=()=>{db.close();resolve()}
+      tx.onerror=()=>reject(tx.error)
+    }
+  }),[tokenKey.slice(0,-4),savedOrder])
+  await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
+  assert.match(await authorOrder.locator('.category-order').innerText(),/排序正在提交/)
+  await authorOrder.getByRole('button',{name:'核对／重试'}).click()
+  await authorOrder.waitForFunction(()=>document.querySelector('.category-order')?.textContent.includes('等待 Pages 部署并刷新'))
+  assert.equal(categoryWrites.length,beforeOrderWrites+1,'Checking an already saved order does not issue a second PUT')
+  await authorOrder.reload();await assertCategoryOrder(authorOrder,savedOrder)
+  assert.equal(await authorOrder.locator('.category-order').innerText(),'','A verified saved order clears on reload')
+  await authorOrder.close();await readerOrder.close()
+
   const pagedEntries=Array.from({length:52},(_,index)=>{
     const number=String(index+1).padStart(2,'0'), title=`分页笔记 ${number}`
     return {...fixture(`paged-${number}`,new Date(Date.UTC(2026,0,index+1)).toISOString()),title,summary:title,
@@ -1774,5 +1921,12 @@ try {
 
   assert.deepEqual(errors,[])
   console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports including Lake images and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
-} catch(error) {console.error(page.url(),await page.locator('body').textContent(),errors);throw error}
+} catch(error) {
+  console.error('Browser test failed:',error)
+  if(!page.isClosed()) {
+    try {console.error(page.url(),await page.locator('body').textContent(),errors)}
+    catch {console.error(page.url(),errors)}
+  } else console.error(errors)
+  throw error
+}
 finally {await browser.close()}

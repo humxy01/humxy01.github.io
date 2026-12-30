@@ -1,6 +1,6 @@
 import type { Repo } from '../types'
 import { archivePath, documentPath, movePaths } from '../shared/paths'
-import { categoryKey, normalizeCategory, parseCategoryManifest } from '../shared/categories'
+import { categoryKey, categoryNames, normalizeCategory, orderedCategories, parseCategoryManifest, parseCategoryOrder, sameCategoryOrder } from '../shared/categories'
 import { parse } from '../shared/documents'
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}'
@@ -140,19 +140,19 @@ export class GitHub {
     if (file && file.encoding !== 'base64') throw new Error('无法读取分类清单')
     const text = file ? new TextDecoder('utf-8', { fatal: true }).decode(
       Uint8Array.from(atob(file.content), c => c.charCodeAt(0))) : ''
-    const data = file ? JSON.parse(text) : { categories: [] }
-    const names = parseCategoryManifest(data)
-    return { names, rawNames: data.categories as string[], sha: file?.sha, head }
+    const data: Record<string, unknown> = file ? JSON.parse(text) : { categories: [] }
+    const names = parseCategoryManifest(data), order = parseCategoryOrder(data)
+    return { names, rawNames: data.categories as string[], order, data, sha: file?.sha, head }
   }
 
   async addCategory(value: string): Promise<{ name: string; commit: string }> {
     const name = normalizeCategory(value)
     let error: unknown
     for (let retry = 0; retry < 3; retry++) {
-      const { names, sha: previous, head } = await this.readCategories()
+      const { names, rawNames, data, sha: previous, head } = await this.readCategories()
       const existing = names.find(item => categoryKey(item) === categoryKey(name))
       if (existing) return { name: existing, commit: head }
-      const content = encode(new TextEncoder().encode(JSON.stringify({ categories: [...names, name] }) + '\n'))
+      const content = encode(new TextEncoder().encode(JSON.stringify({ ...data, categories: [...rawNames, name] }) + '\n'))
       try {
         const result = await this.#request<WriteResult>('/contents/categories.json', 'PUT', {
           message: `Add category ${name}`, branch: this.#branch, content, sha: previous,
@@ -166,6 +166,65 @@ export class GitHub {
     const latest = await this.readCategories().catch(() => null)
     const existing = latest?.names.find(item => categoryKey(item) === categoryKey(name))
     if (existing) return { name: existing, commit: latest!.head }
+    throw error
+  }
+
+  async reorderCategories(values:string[],baseline:string[],unpublished:string[]=[],derived:string[]=[]):Promise<{commit:string;order:string[]}> {
+    const names=values.map(normalizeCategory),base=baseline.map(normalizeCategory)
+    const keys=new Set(names.map(categoryKey))
+    if(names.length!==base.length || keys.size!==names.length ||
+      new Set(base.map(categoryKey)).size!==base.length || !base.every(name=>keys.has(categoryKey(name)))) {
+      throw new Error('分类列表已变化，请刷新后重新排序。')
+    }
+    const pending=new Set(categoryNames(unpublished).map(categoryKey))
+    const available=(remote:Awaited<ReturnType<GitHub['readCategories']>>) =>
+      new Set(categoryNames(remote.names,derived).map(categoryKey))
+    const desired=(remote:Awaited<ReturnType<GitHub['readCategories']>>) => {
+      const allowed=available(remote)
+      if([...pending].some(key=>keys.has(key) && !allowed.has(key))) {
+        throw new Error('GitHub 上刚创建的分类已被删除，请先核对分类再重新排序。')
+      }
+      return names.filter(name=>allowed.has(categoryKey(name)))
+    }
+    const confirmed=(remote:Awaited<ReturnType<GitHub['readCategories']>>) => {
+      const selected=desired(remote)
+      return sameCategoryOrder(orderedCategories(remote.order,selected),selected)
+    }
+    let error:unknown
+    for(let retry=0;retry<3;retry++) {
+      const remote=await this.readCategories(),selected=desired(remote)
+      if(confirmed(remote)) return {commit:remote.head,order:remote.order}
+      const allowed=available(remote)
+      const ignored=new Set([...pending].filter(key=>!remote.order.some(name=>categoryKey(name)===key)))
+      const comparable=base.filter(name=>allowed.has(categoryKey(name)) && !ignored.has(categoryKey(name)))
+      if(!sameCategoryOrder(orderedCategories(remote.order,comparable),comparable)) {
+        throw new Error('GitHub 上的分类排序已变化，请刷新后核对。')
+      }
+      const wanted=new Set(selected.map(categoryKey)),extras=new Map<string,string[]>()
+      let anchor=''
+      for(const name of remote.order) {
+        const key=categoryKey(name)
+        if(keys.has(key) && !allowed.has(key)) continue
+        if(wanted.has(key)) anchor=key
+        else extras.set(anchor,[...(extras.get(anchor)??[]),name])
+      }
+      const order=[...(extras.get('')??[]),...selected.flatMap(name=>[name,...(extras.get(categoryKey(name))??[])])]
+      const content=encode(new TextEncoder().encode(JSON.stringify({...remote.data,order})+'\n'))
+      try {
+        const result=await this.#request<WriteResult>('/contents/categories.json','PUT',{
+          message:'Reorder categories',branch:this.#branch,content,sha:remote.sha,
+        })
+        return {commit:sha(result.commit.sha),order}
+      } catch(cause) {
+        error=cause
+        if(cause instanceof GitHubError && [409,422].includes(cause.status)) continue
+        const latest=await this.readCategories().catch(()=>null)
+        if(latest && confirmed(latest)) return {commit:latest.head,order:latest.order}
+        throw cause
+      }
+    }
+    const latest=await this.readCategories().catch(()=>null)
+    if(latest && confirmed(latest)) return {commit:latest.head,order:latest.order}
     throw error
   }
 
@@ -212,7 +271,7 @@ export class GitHub {
     let lastError: unknown
 
     for (let retry = 0; ; retry++) {
-      const { names, rawNames, head } = await this.readCategories()
+      const { names, rawNames, order, data, head } = await this.readCategories()
       // Check the complete Git tree at this exact HEAD, not the deployed index or a moving branch ref.
       const baseTree = await this.#emptyCategoryTree(head, name, aboutPath)
       const key = categoryKey(name)
@@ -228,7 +287,8 @@ export class GitHub {
       const tree = await this.#request<{ sha: string }>('/git/trees', 'POST', {
         base_tree: baseTree,
         tree: [{ path: 'categories.json', mode: '100644', type: 'blob',
-          content: JSON.stringify({ categories: rawNames.filter(item => categoryKey(normalizeCategory(item)) !== key) }) + '\n' }],
+          content: JSON.stringify({ ...data, categories: rawNames.filter(item => categoryKey(normalizeCategory(item)) !== key),
+            ...('order' in data && { order: order.filter(item => categoryKey(item) !== key) }) }) + '\n' }],
       })
       const commit = await this.#request<{ sha: string }>('/git/commits', 'POST', {
         message: `Remove category ${existing}`, tree: sha(tree.sha), parents: [head],
