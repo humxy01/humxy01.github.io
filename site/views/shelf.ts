@@ -212,7 +212,7 @@ export function documents(params:URLSearchParams):Page {
     control.onchange=()=>update(name,control.value)
     filters.append(control)
   }
-  select('category','全部分类',options(categories()))
+  select('category','全部分类',Object.fromEntries(categories().map(name=>[name,name])))
   select('tag','全部标签',options(all.flatMap(e=>e.tags))); select('sort','最近更新',{words:'字数最多'})
   filters.append(button('清空筛选',()=>{
     const size=params.get('size')

@@ -11,6 +11,7 @@ export interface Entry extends Meta {
 }
 export interface Snapshot { version: number; sourceCommit: string; generatedAt: string; documents: Entry[]; trash?: Entry[]; about?: Entry; categories?: string[] }
 export interface CategoryJob { name: string; action?: 'add' | 'delete'; id?: string; commit?: string; applied?: boolean }
+export interface CategoryOrderJob { id: string; names: string[]; base: string[]; status: 'draft' | 'saving' | 'committed' | 'conflict'; started?: number; commit?: string; attempted?: boolean; unpublished?: string[] }
 export interface Attachment { path: string; blob: Blob }
 export interface Job { id: string; markdown: string; branch?: string; base?: string; uploaded: string[] }
 export interface MoveJob { source: string; target: string; sourceSha: string; markdown: string; commit?: string }
