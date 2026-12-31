@@ -1,6 +1,6 @@
 {
   "site": { "title": "闲散笔记", "description": "随手记下技术和折腾的过程，文字、代码、截图都能放进笔记。" },
-  "github": { "username": "", "repo": "", "branch": "main", "bio": "写点代码，记点琐事。" },
+  "github": { "username": "", "repo": "", "branch": "main", "bio": "终是庄周梦了蝶，你是恩赐也是劫" },
   "homeRecentCount": 6,
   "aboutPath": "docs/about.md",
   "nav": [
