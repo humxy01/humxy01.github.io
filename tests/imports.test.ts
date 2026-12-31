@@ -146,14 +146,52 @@ describe('browser document import', () => {
     } finally { vi.unstubAllGlobals() }
   })
 
-  it('limits only Lake image cards, not documents with many code blocks', async () => {
-    const cards = Array.from({ length: 21 }, (_, i) => lakeCodeCard(`第 ${i + 1} 段`, 'plain'))
+  it('downloads public HTTPS card and HTML image links once per URL', async () => {
+    const fetchImage = vi.fn(async () => new Response(png, { headers: { 'content-type': 'image/png' } }))
+    vi.stubGlobal('fetch', fetchImage)
+    vi.stubGlobal('createImageBitmap', async () => ({width:1,height:1,close() {}}))
+    try {
+      const remote = 'https://images.example.org/pic.png?token=sample'
+      const source = lake(`<p>前文</p><p>${lakeCard(remote + '#preview')}</p><p>${lakeCodeCard('echo ok')}</p><p><img src="${remote}" alt="截图"></p><p>后文</p>`)
+      const result = await convertDocument(asFile('external.lake', source), {slug:'demo'})
+      expect(result.body?.match(/!\[图片\]/g)).toHaveLength(2)
+      expect(result.body).toMatch(/```shell\necho ok\n```/)
+      expect(result.body!.indexOf('前文')).toBeLessThan(result.body!.indexOf('![图片]'))
+      expect(result.body!.indexOf('echo ok')).toBeLessThan(result.body!.lastIndexOf('![图片]'))
+      expect(result.body!.lastIndexOf('![图片]')).toBeLessThan(result.body!.indexOf('后文'))
+      expect(result.body).not.toMatch(/images\.example\.org|token=sample|<img|<card/)
+      expect(result.attachments).toHaveLength(1)
+      expect(fetchImage).toHaveBeenCalledTimes(1)
+      expect(fetchImage).toHaveBeenCalledWith(remote, expect.objectContaining({mode:'cors',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'}))
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('keeps Lake code cards without a fixed count limit', async () => {
+    const cards = Array.from({ length: 120 }, (_, i) => lakeCodeCard(`第 ${i + 1} 段`, 'plain'))
     const result = await convertDocument(asFile('long.lake', lake(cards.join(''))))
     const blocks = new MarkdownIt().parse(result.body, {}).filter(token => token.type === 'fence')
-    expect(blocks).toHaveLength(21)
+    expect(blocks).toHaveLength(120)
     expect(blocks[0].content).toBe('第 1 段\n')
-    expect(blocks[20].content).toBe('第 21 段\n')
-    await expect(convertDocument(asFile('many-images.lake', lake(Array.from({length:21}, () => lakeCard()).join(''))), {slug:'demo'})).rejects.toThrow(/图片数量过多/)
+    expect(blocks[119].content).toBe('第 120 段\n')
+  })
+
+  it('imports more than 20 unique Lake images totaling over 20 MiB', async () => {
+    const largePng = new Uint8Array(1024 * 1024)
+    largePng.set(png)
+    const fetchImage = vi.fn(async () => new Response(largePng, { headers: { 'content-type': 'image/png' } }))
+    vi.stubGlobal('fetch', fetchImage)
+    vi.stubGlobal('createImageBitmap', async () => ({width:1,height:1,close() {}}))
+    try {
+      const cards = Array.from({length:21}, (_,i) => lakeCard(`https://images.example.org/photo-${i}.png`))
+      const progress: [number,number][] = []
+      const result = await convertDocument(asFile('many-images.lake', lake(cards.join(''))),
+        {slug:'demo',onProgress:(done,total) => progress.push([done,total])})
+      expect(result.body?.match(/!\[图片\]/g)).toHaveLength(21)
+      expect(result.attachments).toHaveLength(21)
+      expect(result.attachments!.reduce((sum,item) => sum + item.blob.size,0)).toBe(21 * 1024 * 1024)
+      expect(fetchImage).toHaveBeenCalledTimes(21)
+      expect(progress).toEqual(Array.from({length:22}, (_,i) => [i,21]))
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('rejects invalid Lake code cards without producing partial text', async () => {
@@ -162,6 +200,28 @@ describe('browser document import', () => {
     await expect(convertDocument(asFile('mode.lake', lake(lakeCodeCard('x', 'ts`<script>'))))).rejects.toThrow(/缺少有效语言/)
     await expect(convertDocument(asFile('code.lake', lake(lakeCodeCard('x', 'shell', {code:42}))))).rejects.toThrow(/缺少有效语言或代码/)
     await expect(convertDocument(asFile('type.lake', lake(lakeCodeCard('x').replace('type="inline"', 'type="block"'))))).rejects.toThrow(/尚未支持的卡片/)
+  })
+
+  it('validates every image link and unsupported display effect before any download', async () => {
+    const fetchImage = vi.fn()
+    vi.stubGlobal('fetch', fetchImage)
+    try {
+      for (const src of ['http://images.example.org/pic.png', 'https://localhost/pic.png',
+        'https://127.0.0.1/pic.png', 'https://10.0.0.1/pic.png', 'https://images.example.org:8443/pic.png',
+        'https://name:secret@images.example.org/pic.png', 'data:image/png;base64,x', '../pic.png']) {
+        const source = lake(`${lakeCard('https://images.example.org/valid.png')}${lakeCard(src)}`)
+        await expect(convertDocument(asFile('unsafe.lake', source), {slug:'demo'})).rejects.toThrow(/HTTPS|绝对地址/)
+      }
+      await expect(convertDocument(asFile('unknown.lake', lake(`${lakeCard()}<card name="video" type="inline"></card>`)), {slug:'demo'})).rejects.toThrow(/尚未支持的卡片/)
+      for (const html of [
+        '<img src="https://images.example.org/a.png" srcset="https://images.example.org/b.png 2x">',
+        '<img src="https://images.example.org/a.png" style="object-fit:cover">',
+        '<picture><img src="https://images.example.org/a.png"></picture>'
+      ]) {
+        await expect(convertDocument(asFile('effect.lake', lake(html)), {slug:'demo'})).rejects.toThrow(/图形或嵌入内容|多源或裁剪图片/)
+      }
+      expect(fetchImage).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('rejects unknown Lake syntax and unsafe image sources instead of silently losing cards', async () => {
@@ -177,10 +237,9 @@ describe('browser document import', () => {
     await expect(convertDocument(asFile('table.lake', lake('<table><tr><td rowspan="2">甲</td><td>乙</td></tr><tr><td>丙</td></tr></table>')))).rejects.toThrow(/合并单元格/)
     await expect(convertDocument(asFile('link.lake', lake('<p><a href="#section">跳到下文</a></p>')))).rejects.toThrow(/目录锚点链接/)
     await expect(convertDocument(asFile('bad.lake', lake('<card name="image" type="inline" value="data:%7Bbroken"></card>')))).rejects.toThrow(/卡片数据不正确/)
-    await expect(convertDocument(asFile('html.lake', lake('<img src="https://cdn.nlark.com/pic.png">')))).rejects.toThrow(/尚未支持的图片/)
-    await expect(convertDocument(asFile('remote.lake', lake(`<p>${lakeCard('https://example.com/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/语雀 CDN/)
-    await expect(convertDocument(asFile('port.lake', lake(`<p>${lakeCard('https://cdn.nlark.com:8443/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/语雀 CDN/)
-    await expect(convertDocument(asFile('credentials.lake', lake(`<p>${lakeCard('https://name:secret@cdn.nlark.com/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/语雀 CDN/)
+    await expect(convertDocument(asFile('html.lake', lake('<img src="https://images.example.org/pic.png">')))).rejects.toThrow(/本地草稿/)
+    await expect(convertDocument(asFile('port.lake', lake(`<p>${lakeCard('https://cdn.nlark.com:8443/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/公网 HTTPS/)
+    await expect(convertDocument(asFile('credentials.lake', lake(`<p>${lakeCard('https://name:secret@cdn.nlark.com/yuque/a.png')}</p>`)), {slug:'demo'})).rejects.toThrow(/公网 HTTPS/)
     await expect(convertDocument(asFile('plain.lake', lake(`<p>${lakeCard()}</p>`)))).rejects.toThrow(/本地草稿/)
     await expect(convertDocument(asFile('broken.lake', new Uint8Array([0xff])))).rejects.toThrow(/UTF-8/)
     await expect(convertDocument(asFile('large.lake', new Uint8Array(2*1024*1024+1)))).rejects.toThrow(/过大/)

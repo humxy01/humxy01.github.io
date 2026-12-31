@@ -17,12 +17,15 @@ page.on('pageerror',e=>errors.push(e.message))
 const pathOf=url=>new URL(url).pathname
 const hash=data=>createHash('sha1').update(data).digest('hex')
 const lakeImageURL='https://cdn.nlark.com/yuque/0/2026/png/sample.png'
+const externalLakeImageURL='https://images.example.org/pic.png?token=sample'
 const lakeImage=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAA1JREFUGFdjYGBg+A8AAQQBAHAgZQsAAAAASUVORK5CYII=','base64')
 const lakeCard=`<card type="inline" name="image" value="data:${encodeURIComponent(JSON.stringify({src:lakeImageURL,name:'image.png',status:'done'}))}"></card>`
 const lakeDocument=`<!doctype lake><title>湖泊测试笔记</title><meta name="doc-version" content="1" /><p data-lake-id="sample"><span>测试图片</span></p><p>${lakeCard}</p>`
+const externalLakeCard=`<card type="inline" name="image" value="data:${encodeURIComponent(JSON.stringify({src:externalLakeImageURL+'#preview',name:'pic.png',status:'done'}))}"></card>`
+const externalLakeDocument=`<!doctype lake><title>外站图片导入</title><p>第一张</p><p>${externalLakeCard}</p><p>第二张</p><p><img src="${externalLakeImageURL}" alt="截图"></p><p>结束</p>`
 const lakeCodeCard=(code,mode)=>`<card type="inline" name="codeblock" value="data:${encodeURIComponent(JSON.stringify({mode,code,name:'',search:'',autoWrap:false}))}"></card>`
 const lakeCodeDocument=`<!doctype lake><title>代码目录</title><h1>代码目录</h1><p>开头</p>${Array.from({length:20},(_,i)=>`<p>${lakeCodeCard(`第 ${i+1} 段\n`,i%2?'plain':'shell')}</p>`).join('')}<p>结尾</p>`
-let lakeImageStatus=200, lakeFetches=0
+let lakeImageStatus=200, lakeFetches=0, externalLakeFetches=0
 const docx=zipSync({
   '[Content_Types].xml':strToU8('<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
   '_rels/.rels':strToU8('<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'),
@@ -61,14 +64,16 @@ const serve=async r=>{
     return r.fulfill({path:'dist/'+file,contentType:types[file.split('.').at(-1)]})
   }
   if(url.startsWith('https://github.com/reader-fixture.png'))return r.fulfill({status:404})
-  if(url===lakeImageURL) {
-    lakeFetches++
+  if(url===lakeImageURL||url===externalLakeImageURL) {
+    if(url===lakeImageURL) lakeFetches++
+    else externalLakeFetches++
     assert.equal(req.method(),'GET')
-    assert.equal(req.headers().authorization,undefined,'CDN must never receive the author token')
+    assert.equal(req.headers().authorization,undefined,'Image hosts must never receive the author token')
     assert.equal(req.headers().cookie,undefined)
     assert.equal(req.headers().referer,undefined)
-    return lakeImageStatus===200 ? r.fulfill({body:lakeImage,contentType:'image/png',headers:{'access-control-allow-origin':'*'}}) :
-      r.fulfill({status:lakeImageStatus,headers:{'access-control-allow-origin':'*'}})
+    const status=url===lakeImageURL?lakeImageStatus:200
+    return status===200 ? r.fulfill({body:lakeImage,contentType:'image/png',headers:{'access-control-allow-origin':'*'}}) :
+      r.fulfill({status,headers:{'access-control-allow-origin':'*'}})
   }
   if(!url.startsWith('https://api.github.com/repos/reader-fixture/notes'))return r.abort()
   if(path.endsWith('/notes'))return r.fulfill({json:{permissions:{push:true}}})
@@ -467,7 +472,7 @@ try {
       'Markdown · .md保留文档正文和元信息。',
       '纯文本 · .txt按 UTF-8 读取，保存为 Markdown 草稿。',
       'Word · .docx转换文字和基础排版；图片需重新添加。',
-      '语雀 · .lake转换正文并下载语雀图片；图片失败则不创建草稿。'
+      '语雀 · .lake转换正文并下载可读取的图片链接；失败则不创建草稿。'
     ])
     const placement=await modal.evaluate(dialog=>({rect:dialog.getBoundingClientRect().toJSON(),blur:getComputedStyle(dialog,'::backdrop').backdropFilter}))
     assert.ok(placement.rect.width<width&&placement.rect.height<850)
@@ -2052,8 +2057,44 @@ try {
   assert.equal(stageRefs.size,0,'Publishing should remove the temporary upload branch')
   assert.ok(lakeFetches>=2,'Both failed and successful Lake imports should reach the CDN fixture')
 
+  const beforeExternalLakeUploads=uploads
+  await openLake()
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'外站图片.lake',mimeType:'application/octet-stream',buffer:Buffer.from(externalLakeDocument)})
+  await page.locator('.preview .prose img').last().waitFor()
+  const externalLakeBody=await page.locator('.work textarea').inputValue()
+  const externalLakeAssets=[...externalLakeBody.matchAll(/!\[图片\]\(\.\.\/(assets\/\d{4}\/[\w-]+\/img-[\w-]+\.png)\)/g)].map(match=>match[1])
+  assert.equal(await page.locator('.title').inputValue(),'外站图片导入')
+  assert.equal(externalLakeAssets.length,2,'Card and HTML image must both become local references')
+  assert.equal(externalLakeAssets[0],externalLakeAssets[1],'Repeated external URL must reuse one attachment')
+  assert.ok(externalLakeBody.indexOf('第一张')<externalLakeBody.indexOf('![图片]') &&
+    externalLakeBody.indexOf('![图片]')<externalLakeBody.indexOf('第二张') &&
+    externalLakeBody.indexOf('第二张')<externalLakeBody.lastIndexOf('![图片]') &&
+    externalLakeBody.lastIndexOf('![图片]')<externalLakeBody.indexOf('结束'))
+  assert.doesNotMatch(externalLakeBody,/images\.example\.org|token=sample|<card|<img|data:/)
+  assert.equal(uploads,beforeExternalLakeUploads,'Importing an external Lake image must not publish automatically')
+  await page.waitForFunction(()=>[...document.querySelectorAll('.preview .prose img')].length===2 &&
+    [...document.querySelectorAll('.preview .prose img')].every(img=>img.naturalWidth===1))
+  await page.reload();await page.locator('.preview .prose img').last().waitFor()
+  assert.equal(await page.locator('.work textarea').inputValue(),externalLakeBody)
+  await page.waitForFunction(()=>[...document.querySelectorAll('.preview .prose img')].length===2 &&
+    [...document.querySelectorAll('.preview .prose img')].every(img=>img.naturalWidth===1))
+  await page.locator('.editor .category-field select[aria-label="分类"]').selectOption({label:'H1验收'})
+  await page.locator('.editor-head .primary').click()
+  await page.locator('.reading .prose img').last().waitFor()
+  await page.waitForFunction(()=>[...document.querySelectorAll('.reading .prose img')].length===2 &&
+    [...document.querySelectorAll('.reading .prose img')].every(img=>img.naturalWidth===1))
+  assert.equal(await page.locator('.reading > h1').innerText(),'外站图片导入')
+  const externalLakeAsset=externalLakeAssets[0]
+  assert.deepEqual(blobs.get(currentFiles().get(externalLakeAsset)),lakeImage,'Published attachment must contain downloaded external image bytes')
+  const externalLakeMarkdown=blobs.get(currentFiles().get('docs/'+externalLakeAsset.split('/')[2]+'.md')).toString()
+  assert.match(externalLakeMarkdown,/^title: 外站图片导入$/m)
+  assert.equal(externalLakeMarkdown.split(`![图片](../${externalLakeAsset})`).length-1,2,'Published Markdown must use both local image references')
+  assert.doesNotMatch(externalLakeMarkdown,/images\.example\.org|token=sample/)
+  assert.equal(externalLakeFetches,1,'Both non-Yuque HTTPS image links must share one CORS download')
+  assert.equal(stageRefs.size,0,'Publishing external images should remove the temporary upload branch')
+
   assert.deepEqual(errors,[])
-  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports including Lake images and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
+  console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports including Yuque and external Lake images and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
 } catch(error) {
   console.error('Browser test failed:',error)
   if(!page.isClosed()) {

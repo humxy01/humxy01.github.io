@@ -45,6 +45,8 @@ export class CategoryInUseError extends Error {
 interface FileInfo { type: string; sha: string; content: string; encoding: string }
 interface Ref { object: { sha: string } }
 interface WriteResult { commit: { sha: string }; content: { sha: string } }
+interface TreeEntry { path: string; mode: string; type: string; sha: string }
+interface TreeListing { sha: string; truncated: boolean; tree: TreeEntry[] }
 
 export class GitHub {
   readonly #url: string
@@ -386,16 +388,74 @@ export class GitHub {
     }
   }
 
+  async #checkPromotionTrees(base: string, tip: string, changes: Map<string, string>) {
+    const invalid = () => new Error('临时分支内容异常，请取消后重试')
+    for (const expected of changes.values()) sha(expected)
+
+    // Resolve both trees at immutable commits; never follow a moving staging ref.
+    const baseCommit = await this.#request<{ tree: { sha: string } }>(`/git/commits/${base}`)
+    const tipCommit = await this.#request<{ tree: { sha: string } }>(`/git/commits/${tip}`)
+    const baseTree = sha(baseCommit.tree.sha), tipTree = sha(tipCommit.tree.sha)
+    const readTree = async (id: string) => {
+      const listing = await this.#request<TreeListing>(`/git/trees/${id}`)
+      if (!listing || listing.sha !== id || listing.truncated !== false || !Array.isArray(listing.tree)) throw invalid()
+      const entries = new Map<string, TreeEntry>()
+      for (const entry of listing.tree) {
+        if (!entry || typeof entry.path !== 'string' || !entry.path || entry.path === '.' || entry.path === '..' ||
+            /[\/\0]/.test(entry.path) || entries.has(entry.path) || typeof entry.sha !== 'string' ||
+            !/^[a-f0-9]{40}$/.test(entry.sha) ||
+            !((entry.type === 'tree' && entry.mode === '040000') ||
+              (entry.type === 'blob' && ['100644', '100755', '120000'].includes(entry.mode)) ||
+              (entry.type === 'commit' && entry.mode === '160000'))) throw invalid()
+        entries.set(entry.path, entry)
+      }
+      return entries
+    }
+
+    const matched = new Set<string>()
+    const compare = async (beforeId: string | undefined, afterId: string, prefix = ''): Promise<void> => {
+      const before = beforeId ? await readTree(beforeId) : new Map<string, TreeEntry>()
+      const after = await readTree(afterId)
+      for (const name of before.keys()) if (!after.has(name)) throw invalid()
+      for (const [name, entry] of after) {
+        const previous = before.get(name)
+        if (previous && previous.type === entry.type && previous.mode === entry.mode && previous.sha === entry.sha) continue
+        const path = prefix + name
+        if (entry.type === 'tree' && (!previous || (previous.type === 'tree' && previous.mode === entry.mode))) {
+          await compare(previous?.sha, entry.sha, `${path}/`)
+        } else if (entry.type === 'blob' && ['100644', '100755'].includes(entry.mode) &&
+                   (!previous || (previous.type === 'blob' && previous.mode === entry.mode && previous.sha !== entry.sha)) &&
+                   changes.get(path) === entry.sha && !matched.has(path)) {
+          matched.add(path)
+        } else {
+          throw invalid()
+        }
+      }
+    }
+    if (baseTree !== tipTree) await compare(baseTree, tipTree)
+    if (matched.size !== changes.size) throw invalid()
+  }
+
   async promote(base: string, tip: string, changes: Map<string, string>) {
     // Never publish unrelated changes from a stale, edited, or partially resumed branch.
+    const baseSha = sha(base), tipSha = sha(tip)
     const diff = await this.#request<{ status: string; files: { filename: string; status: string; sha: string }[] }>(
-      `/compare/${sha(base)}...${sha(tip)}?per_page=1`,
+      `/compare/${baseSha}...${tipSha}?per_page=1`,
     )
-    // GitHub truncates comparisons at 300 files, so never trust a full page.
-    if (diff.status !== 'ahead' || diff.files.length >= 300 || diff.files.length !== changes.size ||
-        diff.files.some(file => !['added', 'modified'].includes(file.status) || changes.get(file.filename) !== sha(file.sha))) {
-      throw new Error('临时分支内容异常，请取消后重试')
+    if (diff?.status !== 'ahead' || !Array.isArray(diff.files)) throw new Error('临时分支内容异常，请取消后重试')
+    // GitHub returns at most 300 files, regardless of commit pagination. Check trees instead at the limit.
+    if (diff.files.length >= 300 || changes.size >= 300) {
+      await this.#checkPromotionTrees(baseSha, tipSha, changes)
+    } else {
+      const seen = new Set<string>()
+      if (diff.files.length !== changes.size || diff.files.some(file => {
+        if (!file || typeof file.filename !== 'string' || seen.has(file.filename) ||
+            !['added', 'modified'].includes(file.status) || typeof file.sha !== 'string' ||
+            !/^[a-f0-9]{40}$/.test(file.sha) || changes.get(file.filename) !== file.sha) return true
+        seen.add(file.filename)
+        return false
+      })) throw new Error('临时分支内容异常，请取消后重试')
     }
-    await this.#request(`/git/refs/heads/${this.#branch}`, 'PATCH', { sha: tip, force: false })
+    await this.#request(`/git/refs/heads/${this.#branch}`, 'PATCH', { sha: tipSha, force: false })
   }
 }

@@ -26,10 +26,10 @@ export async function start(d:Draft,signal?:AbortSignal) {
   if(navigator.storage?.persist) void navigator.storage.persist().catch(()=>{})
   location.hash=`#/drafts/${d.id}`
 }
-export async function importFile(file:File,signal?:AbortSignal) {
+export async function importFile(file:File,signal?:AbortSignal,onProgress?:(done:number,total:number)=>void) {
   if(!api()) throw new Error('请先在设置中启用作者模式。')
   const lake=file.name.toLowerCase().endsWith('.lake') ? makeDraft('note','') : undefined
-  const {format,body,warning,title,attachments}=await convertDocument(file,lake ? {slug:lake.meta.slug,signal} : undefined)
+  const {format,body,warning,title,attachments}=await convertDocument(file,lake ? {slug:lake.meta.slug,signal,onProgress} : undefined)
   if(signal?.aborted)return
   const draft=format==='md' ? makeDraft('note',body) : lake||makeDraft('note','')
   if(format!=='md') draft.body=body

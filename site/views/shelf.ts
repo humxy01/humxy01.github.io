@@ -143,12 +143,13 @@ export function documents(params:URLSearchParams):Page {
     modal.setAttribute('aria-labelledby',heading.id)
     const picker=input('选择导入文件','','file');picker.hidden=true
     const error=el('p','danger');error.setAttribute('role','alert')
+    const progress=el('p','muted');progress.setAttribute('role','status')
     const options=el('div','import-options')
     for(const [format,name,hint] of [
       ['md','Markdown · .md','保留文档正文和元信息。'],
       ['txt','纯文本 · .txt','按 UTF-8 读取，保存为 Markdown 草稿。'],
       ['docx','Word · .docx','转换文字和基础排版；图片需重新添加。'],
-      ['lake','语雀 · .lake','转换正文并下载语雀图片；图片失败则不创建草稿。']
+      ['lake','语雀 · .lake','转换正文并下载可读取的图片链接；失败则不创建草稿。']
     ]) {
       const option=button('',()=>{picker.accept=`.${format}`;picker.click()},'import-option')
       option.append(icon(FileText,22),el('span','',el('strong','',name),el('small','muted',hint)))
@@ -161,18 +162,21 @@ export function documents(params:URLSearchParams):Page {
       const operation=new AbortController();pending=operation
       const buttons=options.querySelectorAll<HTMLButtonElement>('button')
       buttons.forEach(button=>button.disabled=true)
-      error.textContent='正在导入…'
+      error.textContent='';progress.textContent='正在导入…关闭窗口可取消。'
       try {
-        await importFile(file,operation.signal)
+        await importFile(file,operation.signal,(done,total)=>{
+          progress.textContent=`正在导入图片 ${done}/${total}…关闭窗口可取消。`
+        })
         if(!operation.signal.aborted)closeImport(false)
       } catch(e) {
+        progress.textContent=''
         if(!operation.signal.aborted)error.textContent=message(e)
       } finally {
         if(pending===operation)pending=null
         buttons.forEach(button=>button.disabled=false)
       }
     }
-    modal.append(el('div','row import-heading',heading,tool(X,'关闭导入',()=>closeImport())),el('p','muted','选择格式后再选择本机文件。导入只创建本地草稿，不会自动发布。'),options,picker,error)
+    modal.append(el('div','row import-heading',heading,tool(X,'关闭导入',()=>closeImport())),el('p','muted','选择格式后再选择本机文件。导入只创建本地草稿，不会自动发布。'),options,picker,progress,error)
     modal.addEventListener('keydown',event=>{
       if(event.key==='Escape'){event.preventDefault();closeImport()}
     },true)

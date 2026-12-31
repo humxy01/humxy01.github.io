@@ -10,8 +10,6 @@ export interface ImportedDocument { format: ImportFormat; body: string; warning?
 const textLimit = 2 * 1024 * 1024
 const docxLimit = 8 * 1024 * 1024
 const lakeImageLimit = 5 * 1024 * 1024
-const lakeTotalLimit = 20 * 1024 * 1024
-const lakeCardLimit = 20
 const lakePixelLimit = 16 * 1024 * 1024
 const lakeSideLimit = 8192
 const allowedTags = ['p', 'br', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'strong', 'em',
@@ -39,7 +37,7 @@ function normalizeHeadings(markdown: string): string {
   return changed ? prefix + lines.join('\n') : markdown
 }
 
-interface LakeOptions { slug: string; signal?: AbortSignal }
+interface LakeOptions { slug: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void }
 
 function lakeCardData(card: Element, kind: string): Record<string, unknown> {
   if (card.childNodes.length) throw new Error(`该 Lake ${kind}卡片的嵌套内容尚未支持。`)
@@ -65,6 +63,28 @@ function lakeCodeBlock(card: Element): HTMLElement {
   return pre
 }
 
+function lakeImageURL(src: string): URL {
+  let url: URL
+  try { url = new URL(src) }
+  catch { throw new Error('Lake 图片链接不是有效的绝对地址。') }
+  if (url.protocol === 'http:') throw new Error('Lake 图片使用 HTTP 链接；HTTPS 站点无法安全下载，请换 HTTPS 图片地址。')
+  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  const parts = host.split('.')
+  const ip = parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part))
+  const [first, second, third] = ip ? parts.map(Number) : [0,0,0]
+  if (url.protocol !== 'https:' || url.username || url.password || url.port || !host.includes('.') ||
+    host.startsWith('[') || /(?:^|\.)(?:localhost|local|internal|test|invalid)$/.test(host) ||
+    host.endsWith('.home.arpa') || ip && (first === 0 || first === 10 || first === 127 || first >= 224 ||
+      first === 100 && second >= 64 && second <= 127 || first === 169 && second === 254 ||
+      first === 172 && second >= 16 && second <= 31 || first === 192 && (second === 0 || second === 168) ||
+      first === 198 && second >= 18 && second <= 19 || first === 192 && second === 0 && third === 2 ||
+      first === 198 && second === 51 && third === 100 || first === 203 && second === 0 && third === 113)) {
+    throw new Error('Lake 图片链接必须为不含凭据的公网 HTTPS 地址。')
+  }
+  url.hash = ''
+  return url
+}
+
 function lakeImageSource(card: Element): URL {
   if (card.getAttribute('name') !== 'image' || card.getAttribute('type') !== 'inline') {
     throw new Error('该 Lake 文件包含尚未支持的卡片，无法完整导入。')
@@ -76,16 +96,8 @@ function lakeImageSource(card: Element): URL {
     data.style !== undefined && data.style !== 'none') {
     throw new Error('Lake 图片含暂不支持的裁剪或旋转，请先另存图片。')
   }
-  const src = data.src
-  if (typeof src !== 'string') throw new Error('Lake 图片卡片缺少有效地址。')
-  let url: URL
-  try { url = new URL(src) }
-  catch { throw new Error('Lake 图片卡片地址不正确。') }
-  if (url.protocol !== 'https:' || url.hostname !== 'cdn.nlark.com' || url.port || url.username || url.password ||
-    !url.pathname.startsWith('/yuque/') || url.hash) {
-    throw new Error('Lake 图片必须来自语雀 CDN 的 HTTPS 地址。')
-  }
-  return url
+  if (typeof data.src !== 'string') throw new Error('Lake 图片卡片缺少有效地址。')
+  return lakeImageURL(data.src)
 }
 
 function lakeImageType(bytes: Uint8Array): string {
@@ -95,7 +107,7 @@ function lakeImageType(bytes: Uint8Array): string {
     (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) return 'image/gif'
   if (bytes.length >= 12 && new TextDecoder().decode(bytes.subarray(0,4)) === 'RIFF' &&
     new TextDecoder().decode(bytes.subarray(8,12)) === 'WEBP') return 'image/webp'
-  throw new Error('语雀图片不是有效的 PNG、JPEG、WebP 或 GIF 文件。')
+  throw new Error('图片不是有效的 PNG、JPEG、WebP 或 GIF 文件。')
 }
 
 function lakeImageDimensions(bytes: Uint8Array, type: string): [number, number] {
@@ -138,10 +150,10 @@ function lakeImageDimensions(bytes: Uint8Array, type: string): [number, number] 
       i += length
     }
   }
-  throw new Error('语雀图片缺少有效尺寸，请换一张图片。')
+  throw new Error('图片缺少有效尺寸，请换一张图片。')
 }
 
-async function downloadLakeImage(url: URL, slug: string, remaining: number, signal?: AbortSignal) {
+async function downloadLakeImage(url: URL, slug: string, signal?: AbortSignal) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
   if (signal?.aborted) throw new Error('已取消导入。')
@@ -152,11 +164,11 @@ async function downloadLakeImage(url: URL, slug: string, remaining: number, sign
     const response = await fetch(url.href, {
       mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal
     })
-    if (!response.ok) throw new Error(`语雀图片下载失败（HTTP ${response.status}）。`)
+    if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）。`)
     const length = Number(response.headers.get('content-length'))
-    if (length > lakeImageLimit || length > remaining) throw new Error('语雀图片超过允许的下载大小。')
+    if (length > lakeImageLimit) throw new Error('图片超过允许的下载大小。')
     const reader = response.body?.getReader()
-    if (!reader) throw new Error('浏览器无法读取语雀图片数据。')
+    if (!reader) throw new Error('浏览器无法读取图片数据。')
     const chunks: Uint8Array[] = []
     let size = 0
     try {
@@ -164,7 +176,7 @@ async function downloadLakeImage(url: URL, slug: string, remaining: number, sign
         const { done, value } = await reader.read()
         if (done) break
         size += value.byteLength
-        if (size > lakeImageLimit || size > remaining) throw new Error('语雀图片超过允许的下载大小。')
+        if (size > lakeImageLimit) throw new Error('图片超过允许的下载大小。')
         chunks.push(value)
       }
     } finally { reader.releaseLock() }
@@ -174,23 +186,23 @@ async function downloadLakeImage(url: URL, slug: string, remaining: number, sign
     const type = lakeImageType(bytes)
     const declared = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
     if (declared && declared !== type && declared !== 'application/octet-stream') {
-      throw new Error('语雀图片的实际格式与响应类型不一致。')
+      throw new Error('图片的实际格式与响应类型不一致。')
     }
     const [width, height] = lakeImageDimensions(bytes, type)
     if (!width || !height || width > lakeSideLimit || height > lakeSideLimit || width * height > lakePixelLimit) {
-      throw new Error('语雀图片像素尺寸过大或不正确，请缩小后重新导入。')
+      throw new Error('图片像素尺寸过大或不正确，请缩小后重新导入。')
     }
     let attachment: Attachment
     try { attachment = await prepare(new Blob([bytes], { type }), slug) }
-    catch (cause) { throw new Error('语雀图片无法解码，请下载原图后重新尝试。', { cause }) }
+    catch (cause) { throw new Error('图片无法解码，请下载原图后重新尝试。', { cause }) }
     if (signal?.aborted || controller.signal.aborted) throw new Error('已取消导入。')
-    return { attachment, size }
+    return attachment
   } catch (error) {
     controller.abort()
     if (signal?.aborted) throw new Error('已取消导入。', { cause: error })
-    if (timedOut) throw new Error('语雀图片下载超时，请重试。', { cause: error })
+    if (timedOut) throw new Error('图片下载超时，请重试。', { cause: error })
     if (error instanceof TypeError || error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error('无法读取语雀图片，请检查网络或图片的跨域访问权限。', { cause: error })
+      throw new Error('无法读取图片，请检查网络和图片站点的跨域（CORS）权限；也可下载原图后手动添加。', { cause: error })
     }
     throw error
   } finally {
@@ -202,8 +214,7 @@ async function downloadLakeImage(url: URL, slug: string, remaining: number, sign
 async function lakeToMarkdown(raw: string, options?: LakeOptions) {
   const document = new DOMParser().parseFromString(raw, 'text/html')
   if (document.doctype?.name.toLowerCase() !== 'lake') throw new Error('Lake 文件格式不正确。')
-  if (document.body.querySelector('img')) throw new Error('该 Lake 文件包含尚未支持的图片格式。')
-  if (document.body.querySelector('svg,math,canvas,video,audio,iframe,object,embed')) {
+  if (document.body.querySelector('picture,source,svg,math,canvas,video,audio,iframe,object,embed')) {
     throw new Error('该 Lake 文件包含尚未支持的图形或嵌入内容。')
   }
   if ([...document.body.querySelectorAll('th,td')].some(cell =>
@@ -211,31 +222,35 @@ async function lakeToMarkdown(raw: string, options?: LakeOptions) {
     throw new Error('该 Lake 文件包含尚未支持的合并单元格。')
   }
   if (document.body.querySelector('a[href^="#"]')) throw new Error('该 Lake 文件包含尚未支持的目录锚点链接。')
-  const cards = [...document.body.querySelectorAll('card')]
-  const images: { card: Element; url: URL }[] = []
-  for (const card of cards) {
-    if (card.getAttribute('name') === 'codeblock' && card.getAttribute('type') === 'inline') {
-      card.replaceWith(lakeCodeBlock(card))
-    } else images.push({ card, url: lakeImageSource(card) })
+  const images: { element: Element; url: URL }[] = []
+  for (const element of [...document.body.querySelectorAll('card,img')]) {
+    if (element.tagName.toLowerCase() === 'img') {
+      if (element.hasAttribute('srcset') || element.hasAttribute('sizes') || element.getAttribute('style')?.trim()) {
+        throw new Error('该 Lake 文件包含尚未支持的多源或裁剪图片。')
+      }
+      images.push({ element, url: lakeImageURL(element.getAttribute('src') ?? '') })
+    } else if (element.getAttribute('name') === 'codeblock' && element.getAttribute('type') === 'inline') {
+      element.replaceWith(lakeCodeBlock(element))
+    } else images.push({ element, url: lakeImageSource(element) })
   }
-  if (images.length > lakeCardLimit) throw new Error('Lake 图片数量过多，请拆分后导入。')
   if (images.length && !options?.slug) throw new Error('Lake 图片导入需要先创建本地草稿。')
   const attachments: Attachment[] = []
   const imported = new Map<string, Attachment>()
-  let downloaded = 0
-  for (const { card, url } of images) {
+  const total = new Set(images.map(image => image.url.href)).size
+  if (total) options?.onProgress?.(0, total)
+  for (const { element, url } of images) {
+    if (options?.signal?.aborted) throw new Error('已取消导入。')
     let attachment = imported.get(url.href)
     if (!attachment) {
-      const image = await downloadLakeImage(url, options!.slug, lakeTotalLimit - downloaded, options?.signal)
-      downloaded += image.size
-      attachment = image.attachment
+      attachment = await downloadLakeImage(url, options!.slug, options?.signal)
       imported.set(url.href, attachment)
       attachments.push(attachment)
+      options?.onProgress?.(imported.size, total)
     }
     const img = document.createElement('img')
     img.setAttribute('src', `../${attachment.path}`)
     img.setAttribute('alt', '图片')
-    card.replaceWith(img)
+    element.replaceWith(img)
   }
   const body = await htmlToMarkdown(document.body.innerHTML, 'Lake', true)
   if (options?.signal?.aborted) throw new Error('已取消导入。')
@@ -321,7 +336,7 @@ async function htmlToMarkdown(html: string, kind: 'DOCX' | 'Lake', images = fals
   })
   const body = converter.turndown(document.body.innerHTML).trim()
   if (!body) throw new Error(kind === 'DOCX' ? 'DOCX 文件没有可导入的文字。' : 'Lake 文件没有可导入的正文。')
-  if (body.length > textLimit) throw new Error('转换后的文档过大，请拆分后再导入。')
+  if (new TextEncoder().encode(body).byteLength > textLimit) throw new Error('转换后的文档过大，请拆分后再导入。')
   return body
 }
 

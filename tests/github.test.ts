@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
 import { CategoryInUseError, GitHub } from '../site/services/github'
 
@@ -18,6 +19,68 @@ function mockFetch() {
   const request = vi.fn<typeof fetch>()
   vi.stubGlobal('fetch', request)
   return request
+}
+
+// Two immutable commit trees and a compare response with GitHub's 300-file cap.
+function promotionRepo(baseFiles: Record<string, string>, tipFiles: Record<string, string>) {
+  interface Entry { path: string; mode: string; type: string; sha: string }
+  interface Node { children: Map<string, Node | string> }
+  const trees = new Map<string, { sha: string; truncated: boolean; tree: Entry[] }>()
+  const build = (files: Record<string, string>) => {
+    const root: Node = { children: new Map() }
+    for (const [path, blob] of Object.entries(files)) {
+      const parts = path.split('/')
+      let node = root
+      for (const part of parts.slice(0, -1)) {
+        if (!node.children.has(part)) node.children.set(part, { children: new Map() })
+        node = node.children.get(part) as Node
+      }
+      node.children.set(parts.at(-1)!, blob)
+    }
+    const tree = (node: Node): string => {
+      const entries = [...node.children].sort(([left], [right]) => left.localeCompare(right))
+        .map(([path, child]): Entry => typeof child === 'string'
+          ? { path, mode: '100644', type: 'blob', sha: child }
+          : { path, mode: '040000', type: 'tree', sha: tree(child) })
+      const id = createHash('sha1').update(JSON.stringify(entries)).digest('hex')
+      trees.set(id, { sha: id, truncated: false, tree: entries })
+      return id
+    }
+    return tree(root)
+  }
+  const baseTree = build(baseFiles), tipTree = build(tipFiles)
+  const changedPaths = [...new Set([...Object.keys(baseFiles), ...Object.keys(tipFiles)])]
+  const fixture = {
+    request: mockFetch(), baseTree, tipTree, trees,
+    status: 'ahead',
+    files: changedPaths.filter(path => baseFiles[path] !== tipFiles[path]).map(filename => ({
+      filename, sha: tipFiles[filename] ?? baseFiles[filename],
+      status: !(filename in tipFiles) ? 'removed' : filename in baseFiles ? 'modified' : 'added',
+    })).slice(0, 300),
+    onTree: undefined as undefined | ((id: string) => Response | undefined),
+  }
+  fixture.request.mockImplementation(async (input, options) => {
+    const url = new URL(String(input))
+    const endpoint = url.pathname.slice('/repos/writer/my.notes'.length)
+    const method = options?.method
+    if (endpoint === `/compare/${a}...${b}` && method === 'GET') {
+      expect(url.search).toBe('?per_page=1')
+      return Response.json({ status: fixture.status, files: fixture.files })
+    }
+    if (endpoint === `/git/commits/${a}` && method === 'GET') return Response.json({ tree: { sha: baseTree } })
+    if (endpoint === `/git/commits/${b}` && method === 'GET') return Response.json({ tree: { sha: tipTree } })
+    if (endpoint.startsWith('/git/trees/') && method === 'GET') {
+      expect(url.search).toBe('') // Recursive responses may be truncated; request one level only.
+      const id = endpoint.slice('/git/trees/'.length)
+      return fixture.onTree?.(id) ?? (trees.has(id) ? Response.json(trees.get(id)) : missing())
+    }
+    if (endpoint === `/git/refs/heads/${repo.branch}` && method === 'PATCH') {
+      expect(JSON.parse(String(options?.body))).toEqual({ sha: b, force: false })
+      return Response.json({ object: { sha: b } })
+    }
+    throw new Error(`Unexpected GitHub API request: ${method} ${endpoint}`)
+  })
+  return fixture
 }
 
 // A small Git database: Contents reads, recursive trees, blobs, commits, and non-forced ref writes.
@@ -226,6 +289,89 @@ it('checks commit ancestry in the correct direction', async () => {
   expect(await api.isIncluded(b, a)).toBe(false)
   expect(await api.isIncluded(a, b)).toBe(false)
   expect(await api.isIncluded(a, b)).toBe(false)
+})
+
+function bulkPromotion() {
+  const expected = new Map<string, string>(Array.from({ length: 301 }, (_, i) =>
+    [`docs/bulk/entry-${String(i).padStart(3, '0')}.md`, c]))
+  const baseFiles: Record<string, string> = { 'docs/bulk/entry-000.md': d, 'docs/archive/old.md': e, 'assets/keep/logo.png': f }
+  const tipFiles: Record<string, string> = { ...baseFiles, ...Object.fromEntries(expected) }
+  return { expected, baseFiles, tipFiles }
+}
+
+it('promotes more than 300 expected files by comparing fixed-commit trees without traversing unchanged directories', async () => {
+  const { expected, baseFiles, tipFiles } = bulkPromotion()
+  const fixture = promotionRepo(baseFiles, tipFiles)
+  expect(fixture.files).toHaveLength(300) // The 301st change is absent from GitHub's compare files.
+  await client().promote(a, b, expected)
+  const urls = fixture.request.mock.calls.map(([url]) => String(url))
+  expect(urls.slice(0, 3)).toEqual([
+    `${root}/compare/${a}...${b}?per_page=1`, `${root}/git/commits/${a}`, `${root}/git/commits/${b}`,
+  ])
+  expect(urls.filter(url => url.includes('/git/trees/'))).toHaveLength(6) // Root, docs, bulk; not archive or assets.
+  expect(urls.at(-1)).toBe(`${root}/git/refs/heads/${repo.branch}`)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+})
+
+it('uses the complete trees at the 300-expected-file boundary even with a short compare response', async () => {
+  const { expected, baseFiles, tipFiles } = bulkPromotion()
+  expected.delete('docs/bulk/entry-300.md')
+  delete tipFiles['docs/bulk/entry-300.md']
+  const fixture = promotionRepo(baseFiles, tipFiles)
+  fixture.files = fixture.files.slice(0, 299)
+  await client().promote(a, b, expected)
+  expect(fixture.request.mock.calls.some(([url]) => String(url).includes('/git/trees/'))).toBe(true)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
+})
+
+it.each(['extra file', 'deleted file', 'missing expected file', 'wrong blob SHA'])(
+  'refuses promotion of 301 expected files with a %s', async problem => {
+    const { expected, baseFiles, tipFiles } = bulkPromotion()
+    if (problem === 'extra file') tipFiles['docs/hidden/extra.md'] = f
+    if (problem === 'deleted file') delete tipFiles['docs/archive/old.md']
+    if (problem === 'missing expected file') delete tipFiles['docs/bulk/entry-300.md']
+    if (problem === 'wrong blob SHA') expected.set('docs/bulk/entry-300.md', d)
+    const fixture = promotionRepo(baseFiles, tipFiles)
+    // The compare response can conceal an extra or deleted path at its 300-file cap.
+    fixture.files = fixture.files.filter(file => expected.has(file.filename)).slice(0, 300)
+    await expect(client().promote(a, b, expected)).rejects.toThrow(/临时分支/)
+    expect(writes(fixture.request, 'PATCH')).toHaveLength(0)
+  },
+)
+
+it.each(['truncated', 'invalid', 'missing'])('rejects a %s tree without writing the ref', async problem => {
+  const { expected, baseFiles, tipFiles } = bulkPromotion()
+  const fixture = promotionRepo(baseFiles, tipFiles)
+  fixture.onTree = id => {
+    if (id !== fixture.tipTree) return undefined
+    if (problem === 'missing') return missing()
+    const listing = fixture.trees.get(id)!
+    return problem === 'truncated'
+      ? Response.json({ ...listing, truncated: true })
+      : Response.json({ ...listing, tree: [...listing.tree, listing.tree[0]] }) // Duplicate entry.
+  }
+  await expect(client().promote(a, b, expected)).rejects.toThrow()
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(0)
+})
+
+it('requires ahead ancestry even for large promotions', async () => {
+  const { expected, baseFiles, tipFiles } = bulkPromotion()
+  const fixture = promotionRepo(baseFiles, tipFiles)
+  fixture.status = 'diverged'
+  await expect(client().promote(a, b, expected)).rejects.toThrow(/临时分支/)
+  expect(fixture.request).toHaveBeenCalledOnce()
+})
+
+it('keeps the short compare fast path and rejects duplicated filenames without tree fetches', async () => {
+  const fixture = promotionRepo({ [doc]: d }, { [doc]: e })
+  await client().promote(a, b, new Map([[doc, e]]))
+  expect(fixture.request.mock.calls.map(([url]) => url)).toEqual([
+    `${root}/compare/${a}...${b}?per_page=1`, `${root}/git/refs/heads/${repo.branch}`,
+  ])
+  fixture.files = [fixture.files[0], fixture.files[0]]
+  await expect(client().promote(a, b, new Map([[doc, e], ['docs/other.md', f]])))
+    .rejects.toThrow(/临时分支/)
+  expect(writes(fixture.request, 'PATCH')).toHaveLength(1)
 })
 
 it('rejects invalid repositories, refs, SHAs and paths before sending requests', async () => {
