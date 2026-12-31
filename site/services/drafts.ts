@@ -19,12 +19,14 @@ export function makeDraft(type:Kind='note',raw?:string,entry?:Entry,about=false)
     deleted:entry?.deleted||false,pinned:fields.pinned??entry?.pinned??false}
   return {id,meta,body:parsed.body,path:about?config.aboutPath:`docs/${slug}.md`,baseSha:entry?.contentSha,attachments:[],saved:0}
 }
-export async function start(d:Draft,signal?:AbortSignal) {
+export async function start(d:Draft,signal?:AbortSignal,destination?:string) {
   if(signal?.aborted)return
   await saveDraft(d)
-  if(signal?.aborted) {await dropDraft(d.id);return}
+  if(signal?.aborted) {await dropDraft(d.id,d.saved);return}
   if(navigator.storage?.persist) void navigator.storage.persist().catch(()=>{})
-  location.hash=`#/drafts/${d.id}`
+  const route=destination||`#/drafts/${d.id}`
+  if(location.hash===route) window.setTimeout(()=>window.dispatchEvent(new Event('hashchange')),0)
+  else location.hash=route
 }
 export async function importFile(file:File,signal?:AbortSignal,onProgress?:(done:number,total:number)=>void) {
   if(!api()) throw new Error('请先在设置中启用作者模式。')
@@ -37,7 +39,8 @@ export async function importFile(file:File,signal?:AbortSignal,onProgress?:(done
   if(format==='lake') draft.meta.title=title||''
   if(format!=='txt') draft.meta.title ||= firstH1(draft.body).slice(0,120)
   draft.meta.title ||= file.name.replace(/\.(?:md|txt|docx|lake)$/i,'').slice(0,120)
-  await start(draft,signal)
+  draft.pendingImport=true
+  await start(draft,signal,'#/drafts')
   if(warning&&!signal?.aborted)toast(warning)
 }
 export async function fromEntry(entry:Entry) {

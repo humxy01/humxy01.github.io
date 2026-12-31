@@ -1,9 +1,9 @@
-import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Pin, Upload, X } from 'lucide'
+import { ArrowLeft, ArrowRight, ArrowUpRight, CalendarDays, CodeXml, Feather, Plus, Search, Settings, Trash2, Files, Leaf, FileText, Github, Pin } from 'lucide'
 import { authorEntry,config, github, profile, url } from '../config'
-import { button,date,el,icon,input,link,message,picture,toast,tool, type Page } from '../components/ui'
+import { button,date,el,icon,input,link,picture,toast, type Page } from '../components/ui'
+import { importControl } from '../components/import-dialog'
 import { api } from '../services/auth'
 import { archiveYears, articlesInMonth, type ArchiveYear } from '../services/archive'
-import { importFile } from '../services/drafts'
 import { articles, categories, imageResolver, setPinned } from '../services/repository'
 import { search } from '../services/search'
 import { documentTrail } from '../shared/categories'
@@ -128,76 +128,10 @@ export function documents(params:URLSearchParams):Page {
   let all=articles()
   const images=imageResolver()
   const title=el('div','row heading',icon(FileText,25),el('h1','','文档'),el('span','count',`共 ${all.length} 篇`))
-  let dialog:HTMLDialogElement|null=null, pending:AbortController|null=null
-  function closeImport(restoreFocus=true) {
-    if(!dialog?.open)return
-    pending?.abort();pending=null
-    dialog.dataset.restoreFocus=String(restoreFocus)
-    dialog.close()
-  }
-  function openImport() {
-    if(dialog?.open)return
-    const toggle=title.querySelector<HTMLButtonElement>('#import-toggle')!
-    const modal=el('dialog','sheet import-dialog')
-    const heading=el('h2','','选择导入文件的格式');heading.id='import-heading'
-    modal.setAttribute('aria-labelledby',heading.id)
-    const picker=input('选择导入文件','','file');picker.hidden=true
-    const error=el('p','danger');error.setAttribute('role','alert')
-    const progress=el('p','muted');progress.setAttribute('role','status')
-    const options=el('div','import-options')
-    for(const [format,name,hint] of [
-      ['md','Markdown · .md','保留文档正文和元信息。'],
-      ['txt','纯文本 · .txt','按 UTF-8 读取，保存为 Markdown 草稿。'],
-      ['docx','Word · .docx','转换文字和基础排版；图片需重新添加。'],
-      ['lake','语雀 · .lake','转换正文并下载可读取的图片链接；失败则不创建草稿。']
-    ]) {
-      const option=button('',()=>{picker.accept=`.${format}`;picker.click()},'import-option')
-      option.append(icon(FileText,22),el('span','',el('strong','',name),el('small','muted',hint)))
-      options.append(option)
-    }
-    picker.onchange=async()=>{
-      const file=picker.files?.[0], format=picker.accept.slice(1);picker.value=''
-      if(!file||pending)return
-      if(!file.name.toLowerCase().endsWith(`.${format}`)) {error.textContent=`请选择 .${format} 文件。`;return}
-      const operation=new AbortController();pending=operation
-      const buttons=options.querySelectorAll<HTMLButtonElement>('button')
-      buttons.forEach(button=>button.disabled=true)
-      error.textContent='';progress.textContent='正在导入…关闭窗口可取消。'
-      try {
-        await importFile(file,operation.signal,(done,total)=>{
-          progress.textContent=`正在导入图片 ${done}/${total}…关闭窗口可取消。`
-        })
-        if(!operation.signal.aborted)closeImport(false)
-      } catch(e) {
-        progress.textContent=''
-        if(!operation.signal.aborted)error.textContent=message(e)
-      } finally {
-        if(pending===operation)pending=null
-        buttons.forEach(button=>button.disabled=false)
-      }
-    }
-    modal.append(el('div','row import-heading',heading,tool(X,'关闭导入',()=>closeImport())),el('p','muted','选择格式后再选择本机文件。导入只创建本地草稿，不会自动发布。'),options,picker,progress,error)
-    modal.addEventListener('keydown',event=>{
-      if(event.key==='Escape'){event.preventDefault();closeImport()}
-    },true)
-    modal.addEventListener('click',event=>{
-      if(event.target!==modal)return
-      const {left,right,top,bottom}=modal.getBoundingClientRect()
-      if(event.clientX<left||event.clientX>right||event.clientY<top||event.clientY>bottom)closeImport()
-    })
-    modal.addEventListener('close',()=>{
-      if(dialog===modal)dialog=null
-      modal.remove();toggle.setAttribute('aria-expanded','false')
-      if(modal.dataset.restoreFocus!=='false')toggle.focus()
-    })
-    dialog=modal;document.body.append(modal);modal.showModal()
-    toggle.setAttribute('aria-expanded','true')
-    options.querySelector<HTMLButtonElement>('button')?.focus()
-  }
-  if(api()) {
-    const toggle=button('导入',openImport,'btn primary',Upload)
-    toggle.id='import-toggle';toggle.setAttribute('aria-haspopup','dialog');toggle.setAttribute('aria-expanded','false')
-    title.append(link('草稿箱','#/drafts','push ink',Files),link('回收站','#/trash','ink',Trash2),toggle,link('记一篇','#/new','btn primary',Plus))
+  const importer=api()?importControl():undefined
+  if(importer) {
+    importer.button.id='import-toggle'
+    title.append(link('草稿箱','#/drafts','push ink',Files),link('回收站','#/trash','ink',Trash2),importer.button,link('记一篇','#/new','btn primary',Plus))
   }
   const node=el('section','documents',title)
   const query=input('搜标题、命令，或者一行报错…',params.get('q')||'','search'); query.maxLength=180
@@ -306,5 +240,5 @@ export function documents(params:URLSearchParams):Page {
   query.oninput=()=>update('q',query.value.trim())
   if(all.length>500) node.append(el('p','muted','已有 500 多篇笔记，检索变慢时可考虑 FlexSearch。'))
   node.append(form,results,pager); draw()
-  return {node,dispose:()=>{closeImport(false);images.release()}}
+  return {node,dispose:()=>{importer?.close(false);images.release()}}
 }

@@ -497,7 +497,11 @@ try {
     assert.equal(await page.locator('.import-dialog input[type=file]').getAttribute('accept'),'.'+item.extension)
     await noNativeAutocomplete(page)
     await page.locator('.import-dialog input[type=file]').setInputFiles({name:item.name,mimeType:'application/octet-stream',buffer:item.contents})
-    await page.waitForSelector('.editor')
+    const queued=page.locator('.draft-queue .panel').filter({hasText:item.title}).last()
+    await queued.waitFor()
+    assert.equal(new URL(page.url()).hash,'#/drafts','Importing must open the local pending queue')
+    await page.locator('.import-dialog').waitFor({state:'detached'})
+    await queued.getByRole('link',{name:'继续写'}).click();await page.waitForSelector('.editor')
     await noNativeAutocomplete(page)
     assert.match(await page.locator('.work textarea').inputValue(),new RegExp(item.body))
     assert.equal(await page.locator('.title').inputValue(),item.title)
@@ -519,7 +523,8 @@ try {
     transfer.items.add(new File(['---\ntitle: 拖入的 Markdown\n---\n拖入的正文'],'拖入.md',{type:'text/markdown'}))
     document.body.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}))
   })
-  await page.locator('.editor').waitFor()
+  const dropped=page.locator('.draft-queue .panel').filter({hasText:'拖入的 Markdown'})
+  await dropped.waitFor();await dropped.getByRole('link',{name:'继续写'}).click();await page.locator('.editor').waitFor()
   assert.equal(await page.locator('.title').inputValue(),'拖入的 Markdown')
   assert.match(await page.locator('.work textarea').inputValue(),/拖入的正文/)
   await page.reload();await page.locator('.editor').waitFor()
@@ -1957,6 +1962,11 @@ try {
   assert.equal(await edgePage.locator('.manage .panel').filter({hasText:'没有日期的旧笔记'}).count(),0)
   await edgePage.close()
 
+  const openQueued=async title=>{
+    const queued=page.locator('.draft-queue .panel').filter({hasText:title}).last()
+    await queued.waitFor();await queued.getByRole('link',{name:'继续写'}).click()
+    await page.locator('.editor').waitFor()
+  }
   await page.setViewportSize({width:1280,height:850})
   await go('#/docs')
   await page.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
@@ -1966,6 +1976,7 @@ try {
     name:'openclaw安装指定版本.md',mimeType:'text/markdown',
     buffer:Buffer.from('---\ncategory: H1验收\n---\n<h1 id="TbcMh">安装指定版本的openclaw</h1>\n\n## 安装步骤\n正文')
   })
+  await openQueued('安装指定版本的openclaw')
   await page.locator('.editor .preview .prose h1').waitFor()
   const importedBody=await page.locator('.work textarea').inputValue()
   assert.match(importedBody,/^# 安装指定版本的openclaw$/m)
@@ -2043,6 +2054,7 @@ try {
 
   await openLake()
   await page.locator('.import-dialog input[type=file]').setInputFiles({name:'代码目录.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeCodeDocument)})
+  await openQueued('代码目录')
   await page.locator('.editor .preview .prose pre code').last().waitFor()
   const codeBody=await page.locator('.work textarea').inputValue()
   assert.equal((codeBody.match(/^```shell$/gm)||[]).length,10)
@@ -2058,6 +2070,7 @@ try {
 
   await openLake()
   await page.locator('.import-dialog input[type=file]').setInputFiles({name:'湖泊测试正文.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeDocument)})
+  await openQueued('湖泊测试笔记')
   await page.locator('.editor .preview .prose img').waitFor()
   const lakeBody=await page.locator('.work textarea').inputValue()
   assert.match(lakeBody,/^测试图片\s+!\[图片\]\(\.\.\/assets\/\d{4}\/[\w-]+\/img-[\w-]+\.png\)$/)
@@ -2087,6 +2100,7 @@ try {
   const beforeExternalLakeUploads=uploads
   await openLake()
   await page.locator('.import-dialog input[type=file]').setInputFiles({name:'外站图片.lake',mimeType:'application/octet-stream',buffer:Buffer.from(externalLakeDocument)})
+  await openQueued('外站图片导入')
   await page.locator('.preview .prose img').last().waitFor()
   const externalLakeBody=await page.locator('.work textarea').inputValue()
   const externalLakeAssets=[...externalLakeBody.matchAll(/!\[图片\]\(\.\.\/(assets\/\d{4}\/[\w-]+\/img-[\w-]+\.png)\)/g)].map(match=>match[1])
@@ -2119,6 +2133,101 @@ try {
   assert.doesNotMatch(externalLakeMarkdown,/images\.example\.org|token=sample/)
   assert.equal(externalLakeFetches,1,'Both non-Yuque HTTPS image links must share one CORS download')
   assert.equal(stageRefs.size,0,'Publishing external images should remove the temporary upload branch')
+
+  const batchPage=await browser.newPage({viewport:{width:1280,height:850}})
+  batchPage.setDefaultTimeout(6500);batchPage.on('pageerror',e=>errors.push(e.message))
+  await batchPage.route('**/*',serve)
+  let failBatchWrite=true
+  await batchPage.route('https://api.github.com/repos/reader-fixture/notes/contents/docs/*.md',route=>{
+    const request=route.request()
+    if(failBatchWrite&&request.method()==='PUT'&&
+      Buffer.from(request.postDataJSON().content,'base64').toString().includes('title: 批次乙')) {
+      failBatchWrite=false
+      return route.fulfill({status:503,contentType:'application/json',body:'{"message":"Temporary failure"}'})
+    }
+    return route.fallback()
+  })
+  await batchPage.goto(authorBase+'#/drafts');await batchPage.locator('.draft-queue').waitFor()
+  assert.equal(await batchPage.getByRole('button',{name:'导入一篇'}).count(),0,'Read-only local backups cannot import')
+  await batchPage.evaluate(key=>sessionStorage.setItem(key,'github_pat_fixture'),tokenKey)
+  await batchPage.reload();await batchPage.getByRole('button',{name:'导入一篇'}).waitFor()
+  const batchCard=name=>batchPage.locator('.draft-queue .panel').filter({hasText:name})
+  const importBatch=async(index,name,source,title)=>{
+    await batchPage.getByRole('button',{name:'导入一篇'}).click()
+    await batchPage.locator('.import-option').nth(index).click()
+    await batchPage.locator('.import-dialog input[type=file]').setInputFiles({name,mimeType:'application/octet-stream',buffer:Buffer.from(source)})
+    await batchCard(title).waitFor();await batchPage.locator('.import-dialog').waitFor({state:'detached'})
+    assert.equal(new URL(batchPage.url()).hash,'#/drafts','Repeated imports must stay in the pending queue')
+  }
+  await importBatch(0,'批次甲.md','---\ntitle: 批次甲\ncategory: 甲\n---\n第一篇','批次甲')
+  await importBatch(1,'批次乙.txt','第二篇','批次乙')
+  await importBatch(3,'批次丙.lake','<!doctype lake><title>批次丙</title><p>第三篇</p>','批次丙')
+  await batchPage.reload();await batchPage.locator('.draft-queue .panel').first().waitFor()
+  assert.equal(await batchPage.locator('.draft-queue .panel').count(),3,'All three imported drafts persist locally')
+  assert.equal(await batchCard('批次甲').locator('select').inputValue(),'甲','Markdown category must be retained')
+  await batchPage.goto(authorBase+'#/new');await batchPage.locator('.editor').waitFor()
+  await batchPage.locator('.title').fill('普通本地草稿')
+  await batchPage.locator('.editor-head small.muted').getByText('已保存到本地 · 刚刚').waitFor()
+  await batchPage.goto(authorBase+'#/drafts');await batchPage.locator('.draft-queue .panel').first().waitFor()
+  assert.equal(await batchPage.locator('.draft-queue .panel').count(),3,'Ordinary drafts must not enter the import queue')
+  assert.equal(await batchPage.locator('.draft-others .panel').filter({hasText:'普通本地草稿'}).count(),1)
+  const beforeBatchWrites=uploads
+  await batchPage.getByRole('button',{name:'提交发布待上传 3 篇'}).click()
+  await batchPage.locator('.draft-queue [role="alert"]').getByText(/批次乙：请先选择有效分类/).waitFor()
+  assert.equal(uploads,beforeBatchWrites,'A missing category in any imported draft must block the entire batch')
+  await batchCard('批次乙').locator('select').selectOption('甲')
+  await batchCard('批次乙').getByText('分类已保存到本地').waitFor()
+  await batchCard('批次丙').locator('select').selectOption('甲')
+  await batchCard('批次丙').getByText('分类已保存到本地').waitFor()
+  batchPage.once('dialog',dialog=>dialog.accept())
+  await batchPage.getByRole('button',{name:'提交发布待上传 3 篇'}).click()
+  await batchPage.locator('.draft-queue [role="alert"]').getByText(/批次乙 发布失败.*503/).waitFor()
+  assert.equal(uploads,beforeBatchWrites+1,'The first article succeeds before the second fails')
+  assert.equal(await batchPage.locator('.draft-queue .panel').count(),1,'Unstarted articles remain pending')
+  assert.equal(await batchPage.locator('.draft-others .panel').filter({hasText:'批次乙'}).count(),1,
+    'Failed publication moves to individual recovery rather than another batch')
+  await batchPage.reload();await batchPage.locator('.draft-queue .panel').first().waitFor()
+  assert.equal(await batchPage.locator('.draft-queue .panel').count(),1,'Refresh does not retry or duplicate successes')
+  await batchPage.locator('.draft-others .panel').filter({hasText:'批次乙'}).getByRole('button',{name:'重新提交'}).click()
+  await batchPage.locator('.reader').waitFor()
+  await batchPage.goto(authorBase+'#/drafts');await batchPage.locator('.draft-queue .panel').first().waitFor()
+  batchPage.once('dialog',dialog=>dialog.accept())
+  await batchPage.getByRole('button',{name:'提交发布待上传 1 篇'}).click()
+  await batchPage.locator('.draft-queue [role="status"]').getByText(/本次已发布 1 篇/).waitFor()
+  assert.equal(await batchPage.locator('.draft-queue .panel').count(),0)
+  assert.equal(uploads,beforeBatchWrites+3,'Each imported article must be written once')
+  assert.equal(await batchPage.locator('.draft-others .panel').filter({hasText:'普通本地草稿'}).count(),1)
+
+  await importBatch(0,'批次版本冲突.md','---\ntitle: 批次版本冲突\ncategory: 甲\n---\n内容','批次版本冲突')
+  const stale=await batchCard('批次版本冲突').getByRole('link',{name:'继续写'}).getAttribute('href')
+  await batchPage.evaluate(async id=>{
+    const db=await new Promise((resolve,reject)=>{
+      const request=indexedDB.open('notes:reader-fixture/notes:main')
+      request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error)
+    })
+    await new Promise((resolve,reject)=>{
+      const tx=db.transaction('drafts','readwrite')
+      tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error)
+      const request=tx.objectStore('drafts').get(id)
+      request.onsuccess=()=>{
+        const draft=request.result;draft.saved++
+        tx.objectStore('drafts').put(draft,id)
+      }
+      request.onerror=()=>reject(request.error)
+    })
+    db.close()
+  },stale.split('/').at(-1))
+  const beforeStale=uploads
+  batchPage.once('dialog',dialog=>dialog.accept())
+  await batchPage.getByRole('button',{name:'提交发布待上传 1 篇'}).click()
+  await batchPage.locator('.draft-queue [role="alert"]').getByText(/已在别处修改/).waitFor()
+  assert.equal(uploads,beforeStale,'A stale queue snapshot must not publish')
+  await batchPage.reload();await batchCard('批次版本冲突').waitFor()
+  batchPage.once('dialog',dialog=>dialog.accept())
+  await batchPage.getByRole('button',{name:'提交发布待上传 1 篇'}).click()
+  await batchPage.locator('.draft-queue [role="status"]').getByText(/本次已发布 1 篇/).waitFor()
+  assert.equal(uploads,beforeStale+1,'Reloading the current draft permits a safe retry')
+  await batchPage.close()
 
   assert.deepEqual(errors,[])
   console.log('OK: subpath, navigation, 320–1280px, settings, IndexedDB, category-required publishing, local imports including Yuque and external Lake images and H1 normalization, monthly archive, category creation/deletion, search breadcrumbs, pagination, adjacent articles, pin/unpin, retry and conflict, edit, trash/restore, paste/compress, lightbox, previews, heading TOC, read-only fallback')
