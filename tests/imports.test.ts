@@ -202,6 +202,23 @@ describe('browser document import', () => {
     await expect(convertDocument(asFile('type.lake', lake(lakeCodeCard('x').replace('type="inline"', 'type="block"'))))).rejects.toThrow(/尚未支持的卡片/)
   })
 
+  it('identifies the failing codeblock and unknown card in document order', async () => {
+    const fetchImage = vi.fn()
+    vi.stubGlobal('fetch', fetchImage)
+    try {
+      const source = lake(`<p>${lakeCodeCard('正常')}</p><p>${lakeCard()}</p><p>${lakeCodeCard('坏代码', 'shell', {code:42})}</p><p>${lakeCodeCard('结束')}</p>`)
+      await expect(convertDocument(asFile('bad-code.lake', source), {slug:'demo'}))
+        .rejects.toThrow('Lake 第 2 个代码块（共 3 个）导入失败：Lake 代码卡片缺少有效语言或代码。')
+      const wrongType = lake(`${lakeCodeCard('一')}${lakeCodeCard('二').replace('type="inline"', 'type="block"')}${lakeCodeCard('三')}`)
+      await expect(convertDocument(asFile('code-type.lake', wrongType)))
+        .rejects.toThrow('Lake 第 2 个代码块（共 3 个）导入失败：该 Lake 文件包含尚未支持的卡片')
+      const unknown = lake(`${lakeCodeCard('一')}${lakeCard()}<card name="video" type="inline"></card>`)
+      await expect(convertDocument(asFile('unknown-card.lake', unknown), {slug:'demo'}))
+        .rejects.toThrow('Lake 第 3 张卡片（共 3 张）导入失败：该 Lake 文件包含尚未支持的卡片')
+      expect(fetchImage).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('validates every image link and unsupported display effect before any download', async () => {
     const fetchImage = vi.fn()
     vi.stubGlobal('fetch', fetchImage)
@@ -220,6 +237,24 @@ describe('browser document import', () => {
       ]) {
         await expect(convertDocument(asFile('effect.lake', lake(html)), {slug:'demo'})).rejects.toThrow(/图形或嵌入内容|多源或裁剪图片/)
       }
+      expect(fetchImage).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('identifies invalid image cards and HTML images without exposing signed URLs', async () => {
+    const fetchImage = vi.fn()
+    vi.stubGlobal('fetch', fetchImage)
+    try {
+      const signed = 'https://images.example.org/pic.png?sign=keep-private'
+      const invalidHtml = lake(`${lakeCodeCard('先转换代码')}${lakeCard(signed)}<img src="${signed}" style="object-fit:cover">${lakeCard(signed)}`)
+      await expect(convertDocument(asFile('html-image.lake', invalidHtml), {slug:'demo'}))
+        .rejects.toThrow('Lake 第 2 张图片（共 3 张）导入失败：该 Lake 文件包含尚未支持的多源或裁剪图片。')
+      const invalidCard = lake(`<img src="${signed}">${lakeCodeCard('中间')}${lakeCard(signed)}${lakeCard('https://name:secret@images.example.org/pic.png?sign=keep-private')}`)
+      const failure = await convertDocument(asFile('image-card.lake', invalidCard), {slug:'demo'}).catch(cause => cause as Error)
+      if (!(failure instanceof Error)) throw new Error('Expected the image card to fail')
+      expect(failure.message).toContain('Lake 第 3 张图片（共 3 张）导入失败：Lake 图片链接必须为不含凭据的公网 HTTPS 地址。')
+      expect(failure.message).not.toContain('keep-private')
+      expect(failure.message).not.toContain('name:secret')
       expect(fetchImage).not.toHaveBeenCalled()
     } finally { vi.unstubAllGlobals() }
   })
@@ -243,6 +278,33 @@ describe('browser document import', () => {
     await expect(convertDocument(asFile('plain.lake', lake(`<p>${lakeCard()}</p>`)))).rejects.toThrow(/本地草稿/)
     await expect(convertDocument(asFile('broken.lake', new Uint8Array([0xff])))).rejects.toThrow(/UTF-8/)
     await expect(convertDocument(asFile('large.lake', new Uint8Array(2*1024*1024+1)))).rejects.toThrow(/过大/)
+  })
+
+  it('identifies the first failing occurrence after repeated images and keeps progress by unique URL', async () => {
+    const repeated = 'https://images.example.org/same.png?sign=do-not-show'
+    const failed = 'https://images.example.org/blocked.png?sign=also-private'
+    const fetchImage = vi.fn(async (url: string) => {
+      if (url === repeated) return new Response(png, {headers:{'content-type':'image/png'}})
+      throw new TypeError('Failed to fetch ' + url)
+    })
+    vi.stubGlobal('fetch', fetchImage)
+    vi.stubGlobal('createImageBitmap', async () => ({width:1,height:1,close() {}}))
+    try {
+      const document = lake(`${lakeCard(repeated)}${lakeCodeCard('中间')}<img src="${repeated}">${lakeCard(failed)}`)
+      const progress: [number,number][] = []
+      const failure = await convertDocument(asFile('later-cors.lake', document),
+        {slug:'demo',onProgress:(done,total) => progress.push([done,total])}).catch(cause => cause as Error)
+      if (!(failure instanceof Error)) throw new Error('Expected the last image to fail')
+      expect(failure.message).toContain('Lake 第 3 张图片（共 3 张）导入失败：无法读取图片')
+      expect(failure.message).toContain('CORS')
+      expect(failure.message).not.toContain('also-private')
+      expect(failure.message).not.toContain('Failed to fetch')
+      expect(fetchImage.mock.calls.map(([url]) => url)).toEqual([repeated, failed])
+      expect(progress).toEqual([[0,2],[1,2]])
+      vi.stubGlobal('fetch', async (url: string) => new Response(url === repeated ? png : '', {status:url === repeated ? 200 : 503}))
+      await expect(convertDocument(asFile('later-http.lake', document), {slug:'demo'}))
+        .rejects.toThrow('Lake 第 3 张图片（共 3 张）导入失败：图片下载失败（HTTP 503）。')
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('rejects failed, oversized and falsely typed Lake image responses', async () => {
@@ -275,7 +337,7 @@ describe('browser document import', () => {
       const pending = convertDocument(asFile('image.lake', lake(`<p>${lakeCard()}</p>`)), {slug:'demo',signal:controller.signal})
       await new Promise(resolve => setTimeout(resolve, 0))
       controller.abort()
-      await expect(pending).rejects.toThrow(/取消导入/)
+      await expect(pending).rejects.toThrow(/^已取消导入。$/)
     } finally { vi.unstubAllGlobals() }
   })
 

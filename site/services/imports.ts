@@ -39,21 +39,30 @@ function normalizeHeadings(markdown: string): string {
 
 interface LakeOptions { slug: string; signal?: AbortSignal; onProgress?: (done: number, total: number) => void }
 
+class LakeImportError extends Error {}
+
+function lakeItemError(kind: '图片' | '代码块' | '卡片', index: number, total: number, cause: unknown): Error {
+  if (cause instanceof LakeImportError && cause.message === '已取消导入。') return cause
+  const unit = kind === '代码块' ? '个' : '张'
+  const reason = cause instanceof LakeImportError ? cause.message : '处理失败，请检查文件或重试。'
+  return new Error(`Lake 第 ${index} ${unit}${kind}（共 ${total} ${unit}）导入失败：${reason}`, { cause })
+}
+
 function lakeCardData(card: Element, kind: string): Record<string, unknown> {
-  if (card.childNodes.length) throw new Error(`该 Lake ${kind}卡片的嵌套内容尚未支持。`)
+  if (card.childNodes.length) throw new LakeImportError(`该 Lake ${kind}卡片的嵌套内容尚未支持。`)
   const value = card.getAttribute('value') ?? ''
-  if (!/^data:%7b/i.test(value)) throw new Error(`Lake ${kind}卡片数据不正确。`)
+  if (!/^data:%7b/i.test(value)) throw new LakeImportError(`Lake ${kind}卡片数据不正确。`)
   try {
     const decoded: unknown = JSON.parse(decodeURIComponent(value.slice(5)))
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('invalid card')
     return decoded as Record<string, unknown>
-  } catch { throw new Error(`Lake ${kind}卡片数据不正确。`) }
+  } catch { throw new LakeImportError(`Lake ${kind}卡片数据不正确。`) }
 }
 
 function lakeCodeBlock(card: Element): HTMLElement {
   const { mode, code } = lakeCardData(card, '代码')
   if (typeof mode !== 'string' || !/^[a-z0-9][a-z0-9_+.#-]{0,49}$/i.test(mode) || typeof code !== 'string') {
-    throw new Error('Lake 代码卡片缺少有效语言或代码。')
+    throw new LakeImportError('Lake 代码卡片缺少有效语言或代码。')
   }
   const pre = card.ownerDocument.createElement('pre')
   const element = card.ownerDocument.createElement('code')
@@ -66,8 +75,8 @@ function lakeCodeBlock(card: Element): HTMLElement {
 function lakeImageURL(src: string): URL {
   let url: URL
   try { url = new URL(src) }
-  catch { throw new Error('Lake 图片链接不是有效的绝对地址。') }
-  if (url.protocol === 'http:') throw new Error('Lake 图片使用 HTTP 链接；HTTPS 站点无法安全下载，请换 HTTPS 图片地址。')
+  catch { throw new LakeImportError('Lake 图片链接不是有效的绝对地址。') }
+  if (url.protocol === 'http:') throw new LakeImportError('Lake 图片使用 HTTP 链接；HTTPS 站点无法安全下载，请换 HTTPS 图片地址。')
   const host = url.hostname.toLowerCase().replace(/\.$/, '')
   const parts = host.split('.')
   const ip = parts.length === 4 && parts.every(part => /^\d{1,3}$/.test(part))
@@ -79,7 +88,7 @@ function lakeImageURL(src: string): URL {
       first === 172 && second >= 16 && second <= 31 || first === 192 && (second === 0 || second === 168) ||
       first === 198 && second >= 18 && second <= 19 || first === 192 && second === 0 && third === 2 ||
       first === 198 && second === 51 && third === 100 || first === 203 && second === 0 && third === 113)) {
-    throw new Error('Lake 图片链接必须为不含凭据的公网 HTTPS 地址。')
+    throw new LakeImportError('Lake 图片链接必须为不含凭据的公网 HTTPS 地址。')
   }
   url.hash = ''
   return url
@@ -87,16 +96,16 @@ function lakeImageURL(src: string): URL {
 
 function lakeImageSource(card: Element): URL {
   if (card.getAttribute('name') !== 'image' || card.getAttribute('type') !== 'inline') {
-    throw new Error('该 Lake 文件包含尚未支持的卡片，无法完整导入。')
+    throw new LakeImportError('该 Lake 文件包含尚未支持的卡片，无法完整导入。')
   }
   const data = lakeCardData(card, '图片')
   if (data.crop !== undefined && (!Array.isArray(data.crop) ||
     data.crop.length !== 4 || data.crop.some((n,i) => n !== [0,0,1,1][i])) ||
     data.rotation !== undefined && data.rotation !== 0 ||
     data.style !== undefined && data.style !== 'none') {
-    throw new Error('Lake 图片含暂不支持的裁剪或旋转，请先另存图片。')
+    throw new LakeImportError('Lake 图片含暂不支持的裁剪或旋转，请先另存图片。')
   }
-  if (typeof data.src !== 'string') throw new Error('Lake 图片卡片缺少有效地址。')
+  if (typeof data.src !== 'string') throw new LakeImportError('Lake 图片卡片缺少有效地址。')
   return lakeImageURL(data.src)
 }
 
@@ -107,7 +116,7 @@ function lakeImageType(bytes: Uint8Array): string {
     (bytes[4] === 55 || bytes[4] === 57) && bytes[5] === 97) return 'image/gif'
   if (bytes.length >= 12 && new TextDecoder().decode(bytes.subarray(0,4)) === 'RIFF' &&
     new TextDecoder().decode(bytes.subarray(8,12)) === 'WEBP') return 'image/webp'
-  throw new Error('图片不是有效的 PNG、JPEG、WebP 或 GIF 文件。')
+  throw new LakeImportError('图片不是有效的 PNG、JPEG、WebP 或 GIF 文件。')
 }
 
 function lakeImageDimensions(bytes: Uint8Array, type: string): [number, number] {
@@ -150,13 +159,13 @@ function lakeImageDimensions(bytes: Uint8Array, type: string): [number, number] 
       i += length
     }
   }
-  throw new Error('图片缺少有效尺寸，请换一张图片。')
+  throw new LakeImportError('图片缺少有效尺寸，请换一张图片。')
 }
 
 async function downloadLakeImage(url: URL, slug: string, signal?: AbortSignal) {
   const controller = new AbortController()
   const cancel = () => controller.abort()
-  if (signal?.aborted) throw new Error('已取消导入。')
+  if (signal?.aborted) throw new LakeImportError('已取消导入。')
   signal?.addEventListener('abort', cancel, { once: true })
   let timedOut = false
   const timeout = setTimeout(() => { timedOut = true; controller.abort() }, 20000)
@@ -164,11 +173,11 @@ async function downloadLakeImage(url: URL, slug: string, signal?: AbortSignal) {
     const response = await fetch(url.href, {
       mode: 'cors', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal
     })
-    if (!response.ok) throw new Error(`图片下载失败（HTTP ${response.status}）。`)
+    if (!response.ok) throw new LakeImportError(`图片下载失败（HTTP ${response.status}）。`)
     const length = Number(response.headers.get('content-length'))
-    if (length > lakeImageLimit) throw new Error('图片超过允许的下载大小。')
+    if (length > lakeImageLimit) throw new LakeImportError('图片超过允许的下载大小。')
     const reader = response.body?.getReader()
-    if (!reader) throw new Error('浏览器无法读取图片数据。')
+    if (!reader) throw new LakeImportError('浏览器无法读取图片数据。')
     const chunks: Uint8Array[] = []
     let size = 0
     try {
@@ -176,7 +185,7 @@ async function downloadLakeImage(url: URL, slug: string, signal?: AbortSignal) {
         const { done, value } = await reader.read()
         if (done) break
         size += value.byteLength
-        if (size > lakeImageLimit) throw new Error('图片超过允许的下载大小。')
+        if (size > lakeImageLimit) throw new LakeImportError('图片超过允许的下载大小。')
         chunks.push(value)
       }
     } finally { reader.releaseLock() }
@@ -186,23 +195,23 @@ async function downloadLakeImage(url: URL, slug: string, signal?: AbortSignal) {
     const type = lakeImageType(bytes)
     const declared = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
     if (declared && declared !== type && declared !== 'application/octet-stream') {
-      throw new Error('图片的实际格式与响应类型不一致。')
+      throw new LakeImportError('图片的实际格式与响应类型不一致。')
     }
     const [width, height] = lakeImageDimensions(bytes, type)
     if (!width || !height || width > lakeSideLimit || height > lakeSideLimit || width * height > lakePixelLimit) {
-      throw new Error('图片像素尺寸过大或不正确，请缩小后重新导入。')
+      throw new LakeImportError('图片像素尺寸过大或不正确，请缩小后重新导入。')
     }
     let attachment: Attachment
     try { attachment = await prepare(new Blob([bytes], { type }), slug) }
-    catch (cause) { throw new Error('图片无法解码，请下载原图后重新尝试。', { cause }) }
-    if (signal?.aborted || controller.signal.aborted) throw new Error('已取消导入。')
+    catch (cause) { throw new LakeImportError('图片无法解码，请下载原图后重新尝试。', { cause }) }
+    if (signal?.aborted || controller.signal.aborted) throw new LakeImportError('已取消导入。')
     return attachment
   } catch (error) {
     controller.abort()
-    if (signal?.aborted) throw new Error('已取消导入。', { cause: error })
-    if (timedOut) throw new Error('图片下载超时，请重试。', { cause: error })
+    if (signal?.aborted) throw new LakeImportError('已取消导入。', { cause: error })
+    if (timedOut) throw new LakeImportError('图片下载超时，请重试。', { cause: error })
     if (error instanceof TypeError || error instanceof DOMException && error.name === 'AbortError') {
-      throw new Error('无法读取图片，请检查网络和图片站点的跨域（CORS）权限；也可下载原图后手动添加。', { cause: error })
+      throw new LakeImportError('无法读取图片，请检查网络和图片站点的跨域（CORS）权限；也可下载原图后手动添加。', { cause: error })
     }
     throw error
   } finally {
@@ -222,27 +231,50 @@ async function lakeToMarkdown(raw: string, options?: LakeOptions) {
     throw new Error('该 Lake 文件包含尚未支持的合并单元格。')
   }
   if (document.body.querySelector('a[href^="#"]')) throw new Error('该 Lake 文件包含尚未支持的目录锚点链接。')
-  const images: { element: Element; url: URL }[] = []
-  for (const element of [...document.body.querySelectorAll('card,img')]) {
-    if (element.tagName.toLowerCase() === 'img') {
-      if (element.hasAttribute('srcset') || element.hasAttribute('sizes') || element.getAttribute('style')?.trim()) {
-        throw new Error('该 Lake 文件包含尚未支持的多源或裁剪图片。')
-      }
-      images.push({ element, url: lakeImageURL(element.getAttribute('src') ?? '') })
-    } else if (element.getAttribute('name') === 'codeblock' && element.getAttribute('type') === 'inline') {
-      element.replaceWith(lakeCodeBlock(element))
-    } else images.push({ element, url: lakeImageSource(element) })
+  const elements = [...document.body.querySelectorAll('card,img')]
+  const isCard = (element: Element) => element.tagName.toLowerCase() === 'card'
+  const imageTotal = elements.filter(element => !isCard(element) || element.getAttribute('name') === 'image').length
+  const codeTotal = elements.filter(element => isCard(element) && element.getAttribute('name') === 'codeblock').length
+  const cardTotal = elements.filter(isCard).length
+  const images: { element: Element; url: URL; index: number }[] = []
+  let imageIndex = 0, codeIndex = 0, cardIndex = 0
+  for (const element of elements) {
+    if (isCard(element)) cardIndex++
+    if (!isCard(element) || element.getAttribute('name') === 'image') {
+      imageIndex++
+      try {
+        let url: URL
+        if (!isCard(element)) {
+          if (element.hasAttribute('srcset') || element.hasAttribute('sizes') || element.getAttribute('style')?.trim()) {
+            throw new LakeImportError('该 Lake 文件包含尚未支持的多源或裁剪图片。')
+          }
+          url = lakeImageURL(element.getAttribute('src') ?? '')
+        } else url = lakeImageSource(element)
+        images.push({ element, url, index: imageIndex })
+      } catch (error) { throw lakeItemError('图片', imageIndex, imageTotal, error) }
+    } else if (element.getAttribute('name') === 'codeblock') {
+      codeIndex++
+      try {
+        if (element.getAttribute('type') !== 'inline') {
+          throw new LakeImportError('该 Lake 文件包含尚未支持的卡片，无法完整导入。')
+        }
+        element.replaceWith(lakeCodeBlock(element))
+      } catch (error) { throw lakeItemError('代码块', codeIndex, codeTotal, error) }
+    } else {
+      throw lakeItemError('卡片', cardIndex, cardTotal, new LakeImportError('该 Lake 文件包含尚未支持的卡片，无法完整导入。'))
+    }
   }
   if (images.length && !options?.slug) throw new Error('Lake 图片导入需要先创建本地草稿。')
   const attachments: Attachment[] = []
   const imported = new Map<string, Attachment>()
   const total = new Set(images.map(image => image.url.href)).size
   if (total) options?.onProgress?.(0, total)
-  for (const { element, url } of images) {
-    if (options?.signal?.aborted) throw new Error('已取消导入。')
+  for (const { element, url, index } of images) {
+    if (options?.signal?.aborted) throw new LakeImportError('已取消导入。')
     let attachment = imported.get(url.href)
     if (!attachment) {
-      attachment = await downloadLakeImage(url, options!.slug, options?.signal)
+      try { attachment = await downloadLakeImage(url, options!.slug, options?.signal) }
+      catch (error) { throw lakeItemError('图片', index, imageTotal, error) }
       imported.set(url.href, attachment)
       attachments.push(attachment)
       options?.onProgress?.(imported.size, total)
@@ -253,7 +285,7 @@ async function lakeToMarkdown(raw: string, options?: LakeOptions) {
     element.replaceWith(img)
   }
   const body = await htmlToMarkdown(document.body.innerHTML, 'Lake', true)
-  if (options?.signal?.aborted) throw new Error('已取消导入。')
+  if (options?.signal?.aborted) throw new LakeImportError('已取消导入。')
   return { body, title: document.title.replace(/\s+/g, ' ').trim().slice(0,120), attachments }
 }
 

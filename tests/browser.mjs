@@ -1990,13 +1990,30 @@ try {
   lakeImageStatus=503
   await openLake()
   await page.locator('.import-dialog input[type=file]').setInputFiles({name:'失败.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeDocument)})
-  await page.locator('.import-dialog [role="alert"]').getByText(/HTTP 503/).waitFor()
+  const firstLakeError=page.locator('.import-dialog [role="alert"]').getByText(/HTTP 503/)
+  await firstLakeError.waitFor()
+  assert.match(await firstLakeError.innerText(),/Lake 第 1 张图片（共 1 张）导入失败：图片下载失败（HTTP 503）。/)
   assert.equal(new URL(page.url()).hash,'#/docs','Failed Lake download must keep the dialog open')
   await page.getByRole('button',{name:'关闭导入'}).click()
   await go('#/drafts');await page.locator('.manage').waitFor()
   assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'Failed Lake import must not save a partial draft')
   assert.equal(uploads,beforeLakeUploads)
   lakeImageStatus=200
+
+  const beforeTwoImageFetches=lakeFetches
+  await page.route(externalLakeImageURL,r=>r.fulfill({status:503,headers:{'access-control-allow-origin':'*'}}))
+  await openLake()
+  const twoImageLakeDocument=`<!doctype lake><title>第二张失败</title><p>${lakeCard}</p><p>${externalLakeCard}</p>`
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'第二张失败.lake',mimeType:'application/octet-stream',buffer:Buffer.from(twoImageLakeDocument)})
+  const secondLakeError=page.locator('.import-dialog [role="alert"]').getByText(/HTTP 503/)
+  await secondLakeError.waitFor()
+  assert.match(await secondLakeError.innerText(),/Lake 第 2 张图片（共 2 张）导入失败：图片下载失败（HTTP 503）。/)
+  assert.equal(lakeFetches,beforeTwoImageFetches+1,'The first Lake image must download before the second fails')
+  await page.getByRole('button',{name:'关闭导入'}).click()
+  await go('#/drafts');await page.locator('.manage').waitFor()
+  assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'A failed second Lake image must not save a partial draft')
+  assert.equal(uploads,beforeLakeUploads)
+  await page.unroute(externalLakeImageURL)
 
   await openLake()
   await page.evaluate(url=>{
@@ -2013,6 +2030,16 @@ try {
   await page.evaluate(()=>window.restoreLakeFetch())
   await go('#/drafts');await page.locator('.manage').waitFor()
   assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'Cancelled Lake download must not create a draft')
+
+  await openLake()
+  const invalidCodeLakeDocument=`<!doctype lake><title>代码块失败</title><p>${lakeCodeCard('正常代码','shell')}</p><p>${lakeCodeCard('无效代码','invalid mode')}</p>`
+  await page.locator('.import-dialog input[type=file]').setInputFiles({name:'代码块失败.lake',mimeType:'application/octet-stream',buffer:Buffer.from(invalidCodeLakeDocument)})
+  const codeLakeError=page.locator('.import-dialog [role="alert"]').getByText(/第 2 个代码块（共 2 个）/)
+  await codeLakeError.waitFor()
+  assert.match(await codeLakeError.innerText(),/Lake 第 2 个代码块（共 2 个）导入失败：Lake 代码卡片缺少有效语言或代码。/)
+  await page.getByRole('button',{name:'关闭导入'}).click()
+  await go('#/drafts');await page.locator('.manage').waitFor()
+  assert.equal(await page.locator('.manage .panel').count(),beforeLakeDrafts,'Failed Lake code block must not create a draft')
 
   await openLake()
   await page.locator('.import-dialog input[type=file]').setInputFiles({name:'代码目录.lake',mimeType:'application/octet-stream',buffer:Buffer.from(lakeCodeDocument)})
