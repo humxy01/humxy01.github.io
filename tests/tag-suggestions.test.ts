@@ -47,4 +47,9 @@ describe('local tag recommendations',()=>{
     expect(parseTagInput('Git React，数据库 C++ Git')).toEqual(['Git','React','数据库','C++'])
     expect(recommendTags([{label:'Node.js 开发',count:1}],'Node.js 开发指南')).toEqual(['Node.js 开发'])
   })
+
+  it('round-trips escaped control characters from imported tags',()=>{
+    const labels=['换\n行','制\t表','回\r车','退\b格','控制\u0001符','斜\\杠']
+    expect(parseTagInput(formatTagInput(labels))).toEqual(labels)
+  })
 })

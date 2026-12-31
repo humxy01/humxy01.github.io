@@ -66,8 +66,15 @@ export function parseTagInput(text:string):string[] {
   const result:string[]=[]
   let part='', quoted=false, escape=false
   const flush=()=>{const label=part.trim();if(label && !result.includes(label)) result.push(label);part=''}
-  for (const char of text) {
-    if (quoted && escape) {part+=char;escape=false}
+  const escaped:Record<string,string>={n:'\n',r:'\r',t:'\t',b:'\b',f:'\f'}
+  for (let i=0;i<text.length;i++) {
+    const char=text[i]
+    if (quoted && escape) {
+      if(char==='u' && /^[\da-f]{4}$/i.test(text.slice(i+1,i+5))) {
+        part+=String.fromCharCode(parseInt(text.slice(i+1,i+5),16));i+=4
+      } else part+=escaped[char]??char
+      escape=false
+    }
     else if (quoted && char==='\\') escape=true
     else if (char==='"') quoted=!quoted
     else if (!quoted && /[,，\s]/u.test(char)) flush()
@@ -79,5 +86,5 @@ export function parseTagInput(text:string):string[] {
 }
 
 export function formatTagInput(tags:string[]):string {
-  return tags.map(tag=>/[,，\s"\\]/u.test(tag)?JSON.stringify(tag):tag).join('，')
+  return tags.map(tag=>/[\u0000-\u001f,，\s"\\]/u.test(tag)?JSON.stringify(tag):tag).join('，')
 }

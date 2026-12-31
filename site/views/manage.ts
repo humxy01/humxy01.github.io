@@ -3,7 +3,8 @@ import { authorEntry,github,ready,repoURL,config } from '../config'
 import { api,authorize,clearToken } from '../services/auth'
 import { clearCache,drafts,dropDraft,getDraft,saveDraft } from '../services/storage'
 import { abandonJob,download,copyPR } from '../services/drafts'
-import { checkImportQueue,pendingImport,publishImportQueue } from '../services/import-queue'
+import { checkImportQueue,importOrder,pendingImport,publishImportQueue } from '../services/import-queue'
+import { formatTagInput,parseTagInput } from '../services/tag-suggestions'
 import { articles,categories,pendingCategories,submit } from '../services/repository'
 import { categoryKey } from '../shared/categories'
 import { kinds,type Draft } from '../types'
@@ -67,12 +68,13 @@ export function exportsFor(d:Draft) {
 }
 export async function draftList():Promise<Page> {
   const writer=api(), items=(await drafts()).sort((a,b)=>b.saved-a.saved)
-  const queue=items.filter(pendingImport), others=items.filter(d=>!pendingImport(d))
+  const queue=items.filter(pendingImport).sort((a,b)=>importOrder(b)-importOrder(a)), others=items.filter(d=>!pendingImport(d))
   const importer=writer?importControl('导入一篇','btn push'):undefined
   const node=el('section','manage',el('div','row',el('h1','','草稿箱'),...(importer?[importer.button,link('记一篇','#/new','btn',Plus)]:[])),el('p','muted','草稿和待上传文档仅保存在当前浏览器。清除网站数据前，请先下载备份。'))
   let busy=false, saving=false, otherCount=others.length
+  const dirtyTags=new Set<string>(), tagSaves=new Map<string,HTMLButtonElement>()
   function lock(disabled:boolean) {
-    node.querySelectorAll<HTMLButtonElement|HTMLSelectElement>('button,select').forEach(control=>control.disabled=disabled)
+    node.querySelectorAll<HTMLButtonElement|HTMLSelectElement|HTMLInputElement>('button,select,input').forEach(control=>control.disabled=disabled)
   }
   function cardFor(d:Draft,queued:boolean) {
     const card=el('section','sheet panel',el('small','muted',`${kinds.note} · ${new Date(d.saved).toLocaleString('zh-CN')}`),el('h2','',d.meta.title||'未命名笔记'))
@@ -96,34 +98,80 @@ export async function draftList():Promise<Page> {
         finally {saving=false;lock(false);updateCounts()}
       }
       card.append(el('div','row draft-category',el('label','',`分类 · `,select),link('新建分类','#/categories','ink'),status))
+      const tags=input('输入标签',formatTagInput(d.meta.tags))
+      tags.setAttribute('aria-label',`标签 · ${d.meta.title||'未命名笔记'}`)
+      const hint=el('small','muted','空格或逗号分隔；多词标签请加双引号。')
+      const tagStatus=el('small','muted');tagStatus.setAttribute('role','status')
+      hint.id=`draft-tags-hint-${d.id}`;tagStatus.id=`draft-tags-status-${d.id}`
+      tags.setAttribute('aria-describedby',`${hint.id} ${tagStatus.id}`)
+      const saveTags=el('button','btn','保存标签');saveTags.type='button';saveTags.disabled=true
+      saveTags.setAttribute('aria-label',`保存标签 · ${d.meta.title||'未命名笔记'}`)
+      tagSaves.set(d.id,saveTags)
+      tags.oninput=()=>{
+        if(tags.value===formatTagInput(d.meta.tags))dirtyTags.delete(d.id)
+        else dirtyTags.add(d.id)
+        tagStatus.className='muted';tagStatus.textContent=dirtyTags.has(d.id)?'标签尚未保存，请先保存再发布。':''
+        updateCounts()
+      }
+      saveTags.onclick=async()=>{
+        if(busy||saving||!dirtyTags.has(d.id))return
+        const next={...d,meta:{...d.meta,tags:parseTagInput(tags.value)}}
+        saving=true;lock(true);tagStatus.textContent='正在保存标签…'
+        try {
+          await saveDraft(next)
+          d.meta.tags=next.meta.tags;d.saved=next.saved
+          tags.value=formatTagInput(d.meta.tags);dirtyTags.delete(d.id)
+          tagStatus.className='muted';tagStatus.textContent='标签已保存到本地'
+        } catch(e) {
+          tagStatus.className='danger'
+          tagStatus.textContent=`${message(e)}。${e instanceof Error&&e.message.includes('已在别处修改')?'请复制输入的标签后刷新核对。':'标签尚未保存，可重试或先复制输入内容。'}`
+        } finally {saving=false;lock(false);updateCounts()}
+      }
+      card.append(el('div','draft-tags',el('label','',`标签 · `,tags),saveTags,hint,tagStatus))
     }
     const row=exportsFor(d)
     if(writer) {
       if(!d.move) row.prepend(link(d.job||d.pin?'查看进度':'继续写',`#/drafts/${d.id}`,'ink',Pencil))
       row.prepend(button(queued?'发布':'重新提交',async()=>{
         if(busy||saving)return toast('请等待当前保存或发布完成。')
-        try {
-          const entry=await submit(d);location.hash=entry.path===config.aboutPath?'#/about':entry.deleted?'#/trash':`#/docs/${entry.slug}`
-        } catch(e) {
+        if(dirtyTags.size)return toast('请先保存待上传文档的标签。')
+        busy=true;lock(true)
+        let entry:Awaited<ReturnType<typeof submit>>|undefined
+        try {entry=await submit(d)}
+        catch(e) {
           if(!queued)throw e
           error.textContent=`${d.meta.title||'未命名笔记'} 发布失败：${message(e)}。本地草稿已保留，请核对后重试。`
           const latest=await getDraft(d.id).catch(()=>undefined)
           if(latest?.job) {
-            card.remove();queuedCards.delete(d.id)
+            card.remove();queuedCards.delete(d.id);tagSaves.delete(d.id)
             const index=queue.findIndex(item=>item.id===d.id)
             if(index!==-1)queue.splice(index,1)
             otherSection.append(cardFor(latest,false));otherSection.hidden=false;otherCount++
             otherTitle.textContent=`其他草稿 · ${otherCount} 篇`
+          }
+        } finally {busy=false;lock(false);updateCounts()}
+        if(entry) {
+          card.remove()
+          if(queued) {
+            queuedCards.delete(d.id);tagSaves.delete(d.id)
+            const index=queue.findIndex(item=>item.id===d.id)
+            if(index!==-1)queue.splice(index,1)
             updateCounts()
           }
+          location.hash=entry.path===config.aboutPath?'#/about':entry.deleted?'#/trash':`#/docs/${entry.slug}`
         }
       },'ink',RotateCcw))
       row.append(button('删除',async()=>{
         if(busy||saving)return toast('请等待当前保存或发布完成。')
+        if(dirtyTags.size)return toast('请先保存待上传文档的标签。')
         if(!confirm(d.move?'确定丢弃这份本地移动任务？不会撤销已发生的 GitHub 提交，请先下载备份。':'永久删除这份本地草稿和未发布的图片？')) return
-        if(d.move) checkMoveAbandon(d)
-        else await abandonJob(d)
-        await dropDraft(d.id,d.saved);location.reload()
+        busy=true;lock(true)
+        try {
+          if(d.move) checkMoveAbandon(d)
+          else await abandonJob(d)
+          await dropDraft(d.id,d.saved)
+        } finally {busy=false;lock(false);updateCounts()}
+        location.reload()
       },'ink danger',Trash2))
     }
     card.append(row)
@@ -133,7 +181,7 @@ export async function draftList():Promise<Page> {
   const progress=el('p','muted');progress.setAttribute('role','status')
   const error=el('p','danger');error.setAttribute('role','alert')
   const queuedCards=new Map(queue.map(d=>[d.id,cardFor(d,true)]))
-  const queueSection=el('section','draft-queue',el('div','row draft-queue-head',queueTitle),el('p','muted','每次导入一篇，先核对正文与分类；集中发布会逐篇写入 GitHub，不是一次性提交。'),progress,error,...queuedCards.values())
+  const queueSection=el('section','draft-queue',el('div','row draft-queue-head',queueTitle),el('p','muted','每次导入一篇，先核对正文、分类和标签；集中发布会逐篇写入 GitHub，不是一次性提交。'),progress,error,...queuedCards.values())
   const otherTitle=el('h2','',`其他草稿 · ${otherCount} 篇`)
   const otherSection=el('section','draft-others',otherTitle,...others.map(d=>cardFor(d,false)))
   otherSection.hidden=!otherCount
@@ -141,16 +189,19 @@ export async function draftList():Promise<Page> {
   function updateCounts() {
     queueTitle.textContent=`待上传 · ${queue.length} 篇`
     publishAll.textContent=`提交发布待上传 ${queue.length} 篇`
-    publishAll.disabled=!writer||!queue.length||busy||saving
+    publishAll.disabled=!writer||!queue.length||busy||saving||!!dirtyTags.size
+    if(importer)importer.button.disabled=busy||saving||!!dirtyTags.size
+    for(const [id,save] of tagSaves)save.disabled=busy||saving||!dirtyTags.has(id)
   }
   if(writer) queueSection.querySelector('.draft-queue-head')!.append(publishAll)
   node.append(queueSection,otherSection)
   publishAll.onclick=async()=>{
     if(busy||saving)return
     error.textContent=''
+    if(dirtyTags.size){error.textContent='请先保存待上传文档的标签。';return}
     if(!api()){error.textContent='请先在设置中恢复作者令牌。';return}
     const deleting=pendingCategories().filter(job=>job.action==='delete').map(job=>job.name)
-    const selected=[...queue].sort((a,b)=>a.saved-b.saved)
+    const selected=[...queue].sort((a,b)=>importOrder(a)-importOrder(b))
     try {checkImportQueue(selected,deleting)} catch(e) {error.textContent=message(e);return}
     if(!confirm(`确定逐篇发布这 ${selected.length} 篇待上传文档？每篇单独写入 GitHub；已成功的篇目不能通过停止后续提交撤销。`))return
     busy=true;lock(true)
@@ -159,7 +210,7 @@ export async function draftList():Promise<Page> {
         progress.textContent=`正在发布第 ${index}/${total} 篇：${d.meta.title}${text?` · ${text}`:''}`
       })
       for(const d of result.published) {
-        queuedCards.get(d.id)?.remove();queuedCards.delete(d.id)
+        queuedCards.get(d.id)?.remove();queuedCards.delete(d.id);tagSaves.delete(d.id)
         const index=queue.findIndex(item=>item.id===d.id)
         if(index!==-1)queue.splice(index,1)
       }
@@ -168,7 +219,7 @@ export async function draftList():Promise<Page> {
         error.textContent=`${draft.meta.title||'未命名笔记'} 发布失败：${message(reason)}。已成功的文档不会撤销，请核对失败任务后再重试。`
         const latest=await getDraft(draft.id)
         if(latest?.job) {
-          queuedCards.get(draft.id)?.remove();queuedCards.delete(draft.id)
+          queuedCards.get(draft.id)?.remove();queuedCards.delete(draft.id);tagSaves.delete(draft.id)
           const index=queue.findIndex(item=>item.id===draft.id)
           if(index!==-1)queue.splice(index,1)
           otherSection.append(cardFor(latest,false));otherSection.hidden=false;otherCount++
@@ -181,8 +232,9 @@ export async function draftList():Promise<Page> {
     finally {busy=false;lock(false);updateCounts()}
   }
   if(!writer) node.append(link('恢复令牌后可继续写作 →','#/settings','ink'))
-  return {node,busy:()=>busy||saving,leave:async()=>{
+  return {node,busy:()=>busy||saving||!!dirtyTags.size,leave:async()=>{
     if(busy||saving){toast('请等待当前保存或发布完成。');return false}
+    if(dirtyTags.size){toast('请先保存待上传文档的标签。');return false}
     return true
   },dispose:()=>importer?.close(false)}
 }

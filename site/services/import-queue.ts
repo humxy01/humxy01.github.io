@@ -3,6 +3,7 @@ import { categoryKey,normalizeCategory } from '../shared/categories'
 
 export const pendingImport = (draft:Draft) => draft.pendingImport===true && !draft.baseSha &&
   !draft.job && !draft.move && !draft.pin && !draft.meta.deleted
+export const importOrder = (draft:Draft) => draft.importedAt??draft.saved
 
 export function checkImportQueue(queue:Draft[],deleting:string[]) {
   if(!queue.length) throw new Error('没有待上传的文档。')

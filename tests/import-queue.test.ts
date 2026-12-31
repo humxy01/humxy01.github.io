@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest'
-import { checkImportQueue,pendingImport,publishImportQueue } from '../site/services/import-queue'
+import { checkImportQueue,importOrder,pendingImport,publishImportQueue } from '../site/services/import-queue'
 import type { Draft } from '../site/types'
 
 function imported(id:string,category='写作'):Draft {
@@ -42,6 +42,17 @@ describe('待上传导入队列',()=>{
     expect(writes).toEqual(['first','second','third'])
     expect(progress).toEqual(['1/3 first ','1/3 first 上传图片 1/1','2/3 second ',
       '2/3 second 上传图片 1/1','3/3 third ','3/3 third 上传图片 1/1'])
+  })
+
+  it('修改标签更新草稿版本后仍按首次导入顺序发布',async()=>{
+    const first=imported('first'), second=imported('second')
+    first.importedAt=100;first.saved=900
+    second.importedAt=200;second.saved=300
+    const list=[second,first].sort((a,b)=>importOrder(a)-importOrder(b))
+    const writes:string[]=[]
+    await publishImportQueue(list,[],async id=>list.find(d=>d.id===id),async d=>{writes.push(d.id)},()=>{})
+    expect(writes).toEqual(['first','second'])
+    expect(importOrder(imported('legacy'))).toBe(1)
   })
 
   it('遇到失败立即停下，保留未开始的文章供下次提交',async()=>{

@@ -39,7 +39,7 @@ export async function importFile(file:File,signal?:AbortSignal,onProgress?:(done
   if(format==='lake') draft.meta.title=title||''
   if(format!=='txt') draft.meta.title ||= firstH1(draft.body).slice(0,120)
   draft.meta.title ||= file.name.replace(/\.(?:md|txt|docx|lake)$/i,'').slice(0,120)
-  draft.pendingImport=true
+  draft.pendingImport=true;draft.importedAt=Date.now()
   await start(draft,signal,'#/drafts')
   if(warning&&!signal?.aborted)toast(warning)
 }
